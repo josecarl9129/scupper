@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Native R4 mutation assertions, on disposable root-staged macOS runners only.
+"""Native tool mutation assertions, on disposable root-staged macOS runners only.
 
 Run as the runner user after staging /private/var/db/scupper-qual, in the dedicated tool-mutants CI group. Each experiment has its own preflight, binary identity,
 fsynced resource journal and independently armed restore. Never run cargo as root.

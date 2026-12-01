@@ -1,4 +1,4 @@
-//! Re-review counterexamples CE-8..CE-12 for the second reconciler fix round.
+//! Reconciler counterexamples CE-8..CE-12 for containment and route recovery.
 #![cfg(feature = "testing")]
 #![allow(clippy::unwrap_used, clippy::panic)]
 #[path = "support/v2.rs"]

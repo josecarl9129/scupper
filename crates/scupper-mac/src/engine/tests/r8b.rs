@@ -1059,3 +1059,45 @@ fn r8b_readback_gap_recovery_reflushes_after_in_gap_success() {
     assert!(started.0 >= recovery);
     assert!(started > e.emergency_proof_lost_at.unwrap());
 }
+
+#[test]
+fn r8c_tools_check_alone_invalidates_clean_evidence_without_a_proof() {
+    let mut e = reboot_before_emergency();
+    e.enter_stuck();
+    assert_emergency(&mut e);
+    e.emergency_proof = None;
+    e.verified_enforcement = false;
+    assert!(e.emergency_states_clean_at.is_some());
+    assert!(!e.emergency_observation_gap);
+    let previous_loss = e.emergency_proof_lost_at;
+    e.platform.calls.clear();
+    e.platform.flush_times.clear();
+    e.platform
+        .inject_persistent(Call::CheckTools, Fault::ReadFail);
+    assert!(e.load_emergency().is_err());
+    assert!(e.platform.calls.contains(&Call::CheckTools));
+    assert!(e.platform.calls.contains(&Call::CheckPfctl));
+    // Pfctl remains healthy; only the all-tools check fails. The outage must
+    // invalidate clean verification evidence even with no published proof.
+    assert!(e.emergency_proof_lost_at > previous_loss);
+    assert!(e.emergency_observation_gap);
+    assert!(e.emergency_states_clean_at.is_none());
+    assert!(e.emergency_proof.is_none());
+    assert!(!e.status().emergency_blocking_verified);
+    let in_gap_flush = e.emergency_flush_started_at.unwrap();
+
+    e.platform.clear_faults();
+    e.platform
+        .inject_persistent(Call::Flush, Fault::ToolFail { effect: true });
+    assert!(e.load_emergency().is_err());
+    assert!(e.state_flush_pending);
+    assert!(e.emergency_states_clean_at.is_none());
+    assert_eq!(e.emergency_flush_started_at, Some(in_gap_flush));
+    assert!(!e.status().emergency_blocking_verified);
+    e.platform.clear_faults();
+    while e.platform.now() < e.emergency_next_flush {
+        e.platform.tick();
+    }
+    assert!(matches!(e.load_emergency(), Ok(Verdict::Protected(_))));
+    assert!(e.emergency_flush_started_at.unwrap() > e.emergency_proof_lost_at.unwrap());
+}

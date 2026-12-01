@@ -86,7 +86,7 @@
   ],
   "inline_multiline_reviewed": true,
   "inline_multiline": {
-    "provenance": "Pass-3 24H232/anchor-children-inline-multiline.json; embedded fix-8 diagnosis facts 1, 2 and 4",
+    "provenance": "Pass-3 24H232/anchor-children-inline-multiline.json; captured observation facts 1, 2 and 4",
     "facts": [
       "Multi-line anonymous inline load: rc 0, empty stdout, LOAD_WARNING + ALTQ only. Parent -sr is anchor all {\\n  pass quick on lo0 all no state\\n}\\n; creates rule-bearing <parent>/_1 and an empty doubled <parent>/<parent full path>/_1 chain.",
       "Underscore descendants are visible to -sA and DIOCGETRULESETS (K=T at every level); all five class reads return rc 0.",

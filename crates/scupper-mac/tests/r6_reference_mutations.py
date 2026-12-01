@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""R6 Linux mutants: require an assertion failure, restore exact bytes and retest.
+"""Linux PF reference mutants: require an assertion failure, restore exact bytes and retest.
 
 All builds enable qualification. Native wiring is cross-linted separately; these
 mutants exercise the actual portable protocols called by the Darwin boundary.

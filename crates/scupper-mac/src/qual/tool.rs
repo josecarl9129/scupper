@@ -1,4 +1,4 @@
-//! R4 tool/lock/launchd cell. All fixture paths and jobs have write-ahead intents.
+//! Tool/lock/launchd qualification cell. All fixture paths and jobs have write-ahead intents.
 use super::{
     CaseResult, Result, Verdict, command, executable_sha256, fs, invoke, json, protected_path,
     read_json, require_ack, save_case, thread, unique, write_json,
@@ -151,7 +151,7 @@ pub(super) fn run(out: &Path) -> Result<()> {
     require_ack(out)?;
     check_socket_layout(out)?;
     let tree = fixture(out);
-    ensure(!tree.exists(), "R4 fixture already exists")?;
+    ensure(!tree.exists(), "Tool fixture already exists")?;
     append(out, &json!({"kind":"r4-tree","path":tree}))?;
     fs::DirBuilder::new().mode(0o700).create(&tree)?;
     fs::DirBuilder::new()
@@ -170,7 +170,7 @@ pub(super) fn run(out: &Path) -> Result<()> {
             binary_sha256: executable_sha256()?,
             verdict: Verdict::AssumptionHolds,
             iterations: 0,
-            detail: "R4 native checks observed; no production assumptions promoted".into(),
+            detail: "Native tool checks observed; no production assumptions promoted".into(),
             evidence: Vec::new(),
         };
         if let Err(e) = operation(out, &mut result) {
@@ -192,7 +192,7 @@ pub(super) fn run(out: &Path) -> Result<()> {
         .iter()
         .any(|r| r.verdict == Verdict::ContractViolation);
     write_json(out, "verdicts.json", &results)?;
-    ensure(!failed, "R4 qualification contract violation")
+    ensure(!failed, "Tool qualification contract violation")
 }
 // Model absent installer directories only inside the journaled qualification tree.
 // Never create or relax a production ancestor from the helper/qualification code.
@@ -1343,7 +1343,7 @@ fn launchd(out: &Path, result: &mut CaseResult) -> Result<()> {
         evidence: vec![stop],
     };
     save_case(out, &measurement)?;
-    result.detail="launchd bootout/SIGKILL group disappearance measured; image/exe and guarded kills observed; child-owned utun control socket provisionally corroborated against protected, single-link wireguard socket and the child's AF_UNIX listener and live interface; non-real fixtures deliberately time out after 5 s without utun and cover retained partial identity; R8 replaces this qualification-only provisional check with the OD5 fd handoff; Exit0 throttle is measurement only".into();
+    result.detail="launchd bootout/SIGKILL group disappearance measured; image/exe and guarded kills observed; child-owned utun control socket provisionally corroborated against protected, single-link wireguard socket and the child's AF_UNIX listener and live interface; non-real fixtures deliberately time out after 5 s without utun and cover retained partial identity; the planned OD5 fd handoff supersedes this qualification-only provisional check; Exit0 throttle is measurement only".into();
     Ok(())
 }
 
@@ -1355,7 +1355,7 @@ pub(super) fn stop_jobs(out: &Path, deadline: Instant) -> Result<()> {
     restore_jobs(out, &entries, deadline, &mut actions, &mut failures);
     ensure(
         failures.is_empty(),
-        &format!("R4 job restore: {failures:?}"),
+        &format!("Tool job restore: {failures:?}"),
     )
 }
 /// Fresh absence evidence also excludes `KeepAlive` respawns after failed bootout.
@@ -1403,7 +1403,7 @@ fn restore_jobs(
 ) {
     for entry in entries.iter().filter(|e| e.kind == "r4-job") {
         if !super::super::jobs::restorable(&entry.path) {
-            failures.push("unknown R4 job intent".into());
+            failures.push("unknown tool job intent".into());
             continue;
         }
         let status = super::invoke_before("/bin/launchctl", &["print", &entry.path], deadline);
@@ -1411,18 +1411,18 @@ fn restore_jobs(
             continue;
         }
         if !status.complete() {
-            failures.push("R4 job inventory incomplete".into());
+            failures.push("Tool job inventory incomplete".into());
             continue;
         }
         let stop = super::invoke_before("/bin/launchctl", &["bootout", &entry.path], deadline);
         if let Err(error) = write_json(out, &format!("{}.json", unique("tool-restore-job")), &stop)
         {
-            failures.push(format!("R4 bootout evidence: {error}"));
+            failures.push(format!("Tool bootout evidence: {error}"));
         }
         if stop.complete() {
             actions.push(format!("bootout {}", entry.path));
         } else {
-            failures.push(format!("R4 bootout failed: {}", entry.path));
+            failures.push(format!("Tool bootout failed: {}", entry.path));
         }
     }
 }
@@ -1443,14 +1443,14 @@ pub(super) fn restore(
         let restored = (|| -> Result<()> {
             let directory = Path::new("/private/var/run/wireguard");
             if Path::new(&entry.path) != directory {
-                failures.push("invalid R4 wireguard scope".into());
+                failures.push("invalid tool wireguard scope".into());
                 return Ok(());
             }
             match fs::symlink_metadata(directory) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
                 Ok(m) if m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0 => {}
                 _ => {
-                    failures.push("unsafe R4 wireguard runtime directory".into());
+                    failures.push("unsafe tool wireguard runtime directory".into());
                     return Ok(());
                 }
             }
@@ -1468,12 +1468,12 @@ pub(super) fn restore(
                         fs::remove_file(item.path())?;
                         actions.push(format!("remove fixture socket {name}"));
                     } else {
-                        failures.push(format!("unexpected R4 wireguard artifact: {name}"));
+                        failures.push(format!("unexpected tool wireguard artifact: {name}"));
                     }
                     Ok(())
                 })();
                 if let Err(error) = removed {
-                    failures.push(format!("R4 socket restore: {error}"));
+                    failures.push(format!("Tool socket restore: {error}"));
                 }
             }
             if entry.kind == "r4-wireguard-created" && fs::read_dir(directory)?.next().is_none() {
@@ -1483,16 +1483,16 @@ pub(super) fn restore(
             Ok(())
         })();
         if let Err(error) = restored {
-            failures.push(format!("R4 wireguard restore: {error}"));
+            failures.push(format!("Tool wireguard restore: {error}"));
         }
     }
     for entry in entries.iter().filter(|e| e.kind == "r4-tree") {
         if Path::new(&entry.path) != fixture(out) {
-            failures.push("invalid R4 fixture tree intent".into());
+            failures.push("invalid tool fixture tree intent".into());
             continue;
         }
         match fs::remove_dir_all(&entry.path) {
-            Ok(()) => actions.push("removed R4 fixture tree after writers stopped".into()),
+            Ok(()) => actions.push("removed tool fixture tree after writers stopped".into()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => failures.push(e.to_string()),
         }

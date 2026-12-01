@@ -299,7 +299,7 @@ pub(super) fn class_sample(io: &mut impl Io, root: &str, control: &Control) -> V
     let depth = target.split('/').count() - root.split('/').count();
     if control.optional {
         let parent = target.rsplit_once('/').map_or(root, |(parent, _)| parent);
-        // R7 also observed a literal doubled chain from anonymous loading.
+        // Native anchor evidence also recorded a literal doubled chain from anonymous loading.
         paths.extend(paths_to(root, &format!("{parent}/{parent}/_1")));
         paths.sort();
         paths.dedup();
@@ -590,7 +590,7 @@ pub(super) fn verdict(rows: &[Value]) -> Verdict {
 }
 
 /// Validate all five raw classes while allowing only known retained children.
-/// Missing diagnostics remain the exact R7 rows; mixed missing/empty is an error.
+/// Missing diagnostics remain the exact reviewed anchor rows; mixed missing/empty is an error.
 pub(super) fn empty_rows(
     build: &crate::decode::pftext::Build,
     path: &str,

@@ -429,7 +429,7 @@ fn observed_anchor(p: &mut impl Platform) -> Result<Option<String>, SysError> {
 ///
 /// # Panics
 /// Asserts the anchor platform contracts.
-#[allow(clippy::many_single_char_names)] // The brief names the two contract policies A and B.
+#[allow(clippy::many_single_char_names)] // The contract policies are named A and B.
 pub fn run_anchor_contracts<P: Platform, H: ContractHarness<P>>(h: &mut H) -> Result<(), SysError> {
     use scupper_core::mac::policy;
     assert_eq!(observed_anchor(h.platform())?, None);

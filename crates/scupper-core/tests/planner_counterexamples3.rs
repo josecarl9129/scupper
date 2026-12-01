@@ -1,5 +1,5 @@
-//! Counterexamples for the M2-2l second fix round (third review).
-//! Each test asserts the behaviour requested by the review (F1-F4).
+//! Planner counterexamples for forwarding recovery, quarantine and containment ordering.
+//! Tests cover external interference, failure policy and latch persistence.
 #![allow(clippy::unwrap_used)]
 use scupper_core::{
     config::{GatewayId, parse_site, validate},

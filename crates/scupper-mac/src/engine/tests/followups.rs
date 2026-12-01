@@ -1,4 +1,4 @@
-//! Run 7b: ownership, crash prefixes and sustained queue/storage regressions.
+//! Ownership, crash prefixes and sustained queue/storage regressions.
 use super::*;
 use crate::platform::Setting;
 use std::time::Instant;

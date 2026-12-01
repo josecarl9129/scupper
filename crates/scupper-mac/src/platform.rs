@@ -663,7 +663,7 @@ pub trait Platform {
     /// history before every call; a history write failure forbids spawning.
     /// Success includes the child's observed main-image identity. Owned children
     /// must be native: refuse translated (Rosetta) children by checking
-    /// `proc_translated/P_TRANSLATED` before reporting success (native R4).
+    /// `proc_translated/P_TRANSLATED` before reporting success (native tool qualification).
     /// Success returns complete identity; error/timeout may
     /// leave a child, requiring sweep. Process mutation, not a tool fence child.
     fn spawn(

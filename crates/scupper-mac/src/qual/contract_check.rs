@@ -5,6 +5,41 @@ pub(super) fn anchor_error_is_inconclusive(error: &SysError) -> bool {
         || matches!(error, SysError::Failed("anchor readback unsupported"))
 }
 
+// A successful removal is contradicted only by a conclusive content read.
+pub(super) fn cleanup_contradicted(
+    removed: &Result<(), SysError>,
+    after: &Result<Option<String>, SysError>,
+) -> bool {
+    removed.is_ok()
+        && matches!(
+            after,
+            Ok(Some(_)) | Err(SysError::Failed("foreign content in owned anchor"))
+        )
+}
+
+#[cfg(test)]
+mod cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn successful_remove_needs_conclusive_content_to_be_a_violation() {
+        for (after, violation) in [
+            (Ok(None), false),
+            (Ok(Some("block all".into())), true),
+            (
+                Err(SysError::Failed("foreign content in owned anchor")),
+                true,
+            ),
+            (Err(SysError::Unknown), false),
+            (Err(SysError::TimedOut), false),
+            (Err(SysError::Failed("incomplete read")), false),
+        ] {
+            assert_eq!(cleanup_contradicted(&Ok(()), &after), violation);
+            assert!(!cleanup_contradicted(&Err(SysError::Unknown), &after));
+        }
+    }
+}
+
 // Classify the first failed adapter row itself; later incomplete calls must not
 // hide an earlier complete mismatch of a reviewed row.
 pub(super) fn first_anchor_failure_complete(trace: &[String]) -> Option<bool> {
@@ -408,7 +443,10 @@ mod tests {
                 .split("\n    fn ")
                 .next()
                 .unwrap();
-            assert!(!body.contains("UNIMPLEMENTED"), "needs {method} (R8–R11)");
+            assert!(
+                !body.contains("UNIMPLEMENTED"),
+                "needs {method} (native qualification pending)"
+            );
         }
     }
 }

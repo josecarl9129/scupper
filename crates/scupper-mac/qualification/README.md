@@ -73,7 +73,7 @@ journaled resolver clone remains a comparison field until explicitly removed. Ne
 gateways and tunnel/harness routes remain comparison fields. Missing observations
 or configuration drift cause
 `contract_violation`. Restore never removes a foreign token or guesses a disk
-number. No R2 probe loads any pf rules or anchors.
+number. No capability probe loads any pf rules or anchors.
 
 `DIOCGETSTARTERS` uses Darwin `_IOWR('D', 5, 16)` (`0xC0104405`), with
 84-byte packed token records and a 16-byte request. An O_RDONLY EACCES or any
@@ -83,8 +83,8 @@ from copy observations and have their own `Q-REFS-size-query` artifact.
 Each C program emits one JSON event stream. The harness retains bounded,
 redacted stdout/stderr and writes a `measurement` aggregate plus separate named
 hypothesis verdicts. `assumption_refuted` and `inconclusive` retain evidence and
-pass the cell; `contract_violation` fails it. Measurements and these R2 manifest
-entries cannot promote an assumption. There are no automatic probe reruns.
+pass the cell; `contract_violation` fails it. Measurements and these
+capability-probe manifest entries cannot promote an assumption. There are no automatic probe reruns.
 
 The manifest reserves 12 of each 30-minute cell's minutes for setup and restore.
 Seven non-hijack probes have two-minute budgets: 14 minutes plus 10% fits the
@@ -118,7 +118,7 @@ records fd 3's F_GETFD result before exec. Verbose child stdout/stderr are piped
 bounded and redacted, and wait events retain raw status, exit code and signal.
 UAPI `get=1` checks `<sys/un.h>` SOL_LOCAL/LOCAL_PEERPID against the child pid;
 `<sys/proc_info.h>` supplies socket identity (unit and soi_so). The process probe
-compares live p_uuid with both the built file's LC_UUID and the R2 UUID
+compares live p_uuid with both the built file's LC_UUID and the pinned UUID
 D4946FC0-C4E2-3F64-A76D-F48900B81CE7. Its private flavor-17 layout remains
 explicitly local and size-asserted.
 
@@ -145,7 +145,7 @@ actual scheduling/IPC delays remain visible. The bounded command capture is
 include n=64, and pf-eexist records a deliberately stale release against an
 otherwise harness-owned live token, including reissued-value effects and text.
 
-R4 native mutation experiments run only in the `tool-mutants` matrix group on
+Native tool mutation experiments run only in the `tool-mutants` matrix group on
 both runners, with `continue-on-error: false`. Its job timeout is 60 minutes;
 the mutation step has 18 minutes. The manifest reserves 36 minutes outside the
 experiments for setup, builds, lint/tests and recovery. The review estimated
@@ -161,7 +161,7 @@ a protected root-owned runtime directory, a root-owned single-link socket, a liv
 interface index and exactly one matching AF_UNIX stream listener in the owned
 child's fd table. SDK layout evidence includes the UNIX bound address and
 SO_ACCEPTCONN option. Absent and stale socket fixtures require the specific
-cross-check refusal. R8 replaces this with the OD5 fd handoff; no production
+cross-check refusal. The planned OD5 fd handoff supersedes this check; no production
 assumption is promoted here. The portable boolean-passthrough utun mutant was
 dropped because only native wiring mutations exercise these observations.
 
@@ -173,9 +173,9 @@ run path does not settle the 5a3 layout, user traversal or reset/removal policy.
 The existing `macos` job's `Clippy portable CLI and release tooling` step already
 runs clippy without features, including the adapter and its Darwin dependency.
 
-R5 adds `run --group store` on both native runners. Image setup has two minutes
-for a 256 MiB unfilled image and a 4 MiB full image; Q-STORE has seven minutes,
-including setup. Image sizes and the off-image evidence check are recorded.
+Storage qualification uses `run --group store` on both native runners. Image setup
+has two minutes for a 256 MiB unfilled image and a 4 MiB full image; Q-STORE has
+seven minutes, including setup. Image sizes and the off-image evidence check are recorded.
 The cell selects each of five create faults 100 times unfilled and 50 times full,
 plus three overwrite faults at the same counts, classifies both copies after every
 operation, and separately checks full-volume create/overwrite, exact fstat size,
@@ -210,26 +210,26 @@ an environment Inconclusive. Both create and Short-copy repair require file then
 directory F_FULLFSYNC before Synced. These are **error handling checks only;
 crash and power-loss durability are not established**.
 
-The R5 tree, images and mounts have write-ahead journal intents. Image tools
-wait on an exec gate until their PID/start identity is journaled and synced;
+The storage fixture tree, images and mounts have write-ahead journal intents.
+Image tools wait on an exec gate until their PID/start identity is journaled and synced;
 controller death before the grant closes the gate without executing hdiutil. Recovery stops
 writers, detaches each image with a 30-second deadline and then a forced retry,
 and removes the exact fixture tree only after an attached-image inventory proves
-all images absent. R5 reserves the full 240-second final restore allowance for
-two images plus post-state capture. Evidence export excludes the fixture tree.
-All staged binaries, including isolated R4 mutation builds, have complete built
+all images absent. Storage qualification reserves the full 240-second final
+restore allowance for two images plus post-state capture. Evidence export excludes the fixture tree.
+All staged binaries, including isolated tool mutation builds, have complete built
 and executed SHA256 manifests checked recursively by `check-artifacts.py`.
 Linux runs `tests/r5_storage_mutations.py` and an exhaustive no-feature fault-enum
 compile test. The fallback mutant uses a mock successful fsync after a failed
 full-sync; actual Darwin syscall behavior remains a native-runner observation.
 
-R6 adds `pf` (Q-ENABLE 4 minutes, Q-EEXIST 3 minutes, Q-REFS 15 minutes)
+PF qualification uses `pf` (Q-ENABLE 4 minutes, Q-EEXIST 3 minutes, Q-REFS 15 minutes)
 `pf-x` (Q-X 2 minutes) and `pf-x-stale` (Q-X-STALE 2 minutes) on both pinned runners. These cells require pf
 Disabled and no starter references at preflight. They journal global-state
 intent before mutation and run all pf tools and four churn workers inside a
 journaled launchd process group. The existing dead-man/always restore stops
 that group before harness-only `pfctl -d` restores the disabled baseline.
-The adapter never globally disables pf. Q-FLUSH belongs to R7.
+The adapter never globally disables pf. Q-FLUSH belongs to the `contracts` group.
 
 Q-ENABLE writes full stdout/stderr/status to `pf-text-*.json`, with `build`,
 `stdout_bytes` and `stderr_bytes` preserving exact per-build bytes (including
@@ -264,9 +264,9 @@ enabled-pf recurrence trials in `pf-x-observations.json`; successful trials alwa
 return `measurement` and support no assumptions. A missing recurrence is a
 measurement limit, never evidence that values are unique.
 The harness executable remains covered by the complete built/staged manifests;
-R6 introduces no additional staged executable.
+PF qualification introduces no additional staged executable.
 
-Linux regression commands (all mutate only the current worktree and restore
+Linux regression commands (all mutate only the current checkout and restore
 source bytes) are `python3 crates/scupper-mac/tests/r6_reference_mutations.py`
 and `python3 crates/scupper-mac/tests/r6_no_feature.py`. The latter requires the
 Darwin Rust target and proves the qualification override API is absent without
@@ -326,7 +326,7 @@ including its blank line, before ALTQ; flushes require ALTQ followed by the exac
 class message (decimal counts for tables and states). Missing-anchor `-sr` and
 `-sd` also return rc 0, with ALTQ plus DIOCGETRULES Invalid argument. That result
 is distinct from an empty existing ruleset. Extra/unknown lines, missing ALTQ,
-unknown builds and incomplete evidence remain errors. R6 enable/token rows
+unknown builds and incomplete evidence remain errors. The enable/token rows
 remain unchanged. Reviewing text does not qualify production enforcement.
 
 `read_anchor` returns `None` for absence of active configuration: either a
@@ -397,8 +397,10 @@ table and a referenced table. None creates a child in the shared anchor. The
 fixture artifacts together record exact source, streams/status for every class,
 exact adapter error, removal and final read. Load notices are measurements, not reviewed A/B
 load-row assertions. Accepted foreign fixtures must yield any Err before removal;
-an unknown grammar is still fail-closed. Removal Ok followed by a complete Some is a contract violation. An incomplete
-final read is an environment Inconclusive. Removal Err is an Inconclusive Leave-coverage finding,
+an unknown grammar is still fail-closed. Removal Ok followed by a complete Some or
+an explicit foreign-content error is a contract violation. An incomplete final
+read is an environment Inconclusive. A clean final read permits later fixtures,
+even when removal returned an error. Removal Err is an Inconclusive Leave-coverage finding,
 with cleanup failure recorded even if an observation also failed. Every rejected
 spelling is recorded and makes the aggregate Inconclusive.
 
@@ -416,8 +418,9 @@ The original root absence authority and individual target journals are retained.
 Reviewed builds never load the multiline anonymous fixture; its pass-3 evidence
 is pinned in each build's measurement review (facts 1, 2 and 4 from
 `anchor-children-inline-multiline.json`). On an unreviewed build it runs last;
-any residue is recorded as a declared restore failure. Every ancestor inventory and direct target class
-read is retained, including the root ruleset inventory. Bounded qualification-only
+any residue is recorded as a declared restore failure and included in Q-RESTORE's
+violation detail, while independent cleanup still runs. Every ancestor inventory
+and direct target class read is retained, including the root ruleset inventory. Bounded qualification-only
 DIOCGETRULESETS/DIOCGETRULESET reads
 are compared with text inventories at every measured level; exact text-only and
 kernel-only differences are saved and the union is traversed. Existence disagreement
@@ -570,7 +573,8 @@ their journal entries remain pending and restore fails. Independent diagnostics
 continue. Exec gates alone never establish this dependency. Each anchor first
 receives the same complete configuration-absence check,
 so an already-empty or missing anchor is never flushed. Recovery attempts all four
-classes even if one flush fails, then requires complete configuration absence.
+classes even if a census or an earlier flush fails, then requires complete
+configuration absence. Census errors remain recorded failures.
 The dummynet row is now reviewed on both builds; its failure is therefore a restore
 failure rather than the old unreviewed-row Inconclusive note. Post-state comparison
 allows only independently proven empty journaled anchor names and their empty
@@ -587,10 +591,15 @@ for UDP and TCP tuple measurement. UDP permits `SINGLE:NO_TRAFFIC` and
 `   [<u32> + <u32>] wscale <0..14>  [<u32> + <u32>] wscale <0..14>`.
 Headers use seven spaces before the status. TCP records are ordered header,
 sequence, then age/expiry/counters/anchor/rule/flowhash detail; numbers are bounded.
+Decimal fields accept leading zeros and flowhash accepts one to eight hexadecimal
+digits; observed captures use canonical decimal fields and eight flowhash digits.
 Any other variant, unknown line, malformed record, duplicate tuple or truncation
 invalidates the whole listing as unsupported, never an empty or absent result.
 Fixtures copy both supplied pass-3 listings verbatim, including UDP rows.
-Tuple identity remains the verdict key. Q-FLUSH separately takes three repeated
+Directed tuples remain the verdict keys. The known-flow selector retains the first
+matching direction per loopback socket pair. Checking both directions remains
+part of the pending `-vv` identity decision; this is weaker presence evidence.
+Q-FLUSH separately takes three repeated
 `-vv` dumps before deletion and three after attempting UDP reuse on the same
 sockets, retaining per-tuple `(id, creatorid)` stability and the post-deletion
 observation. Missing/unparsed observations remain explicit. This is measurement
@@ -617,7 +626,7 @@ or unreadable-identity exceptions are added. Production root, lock, control and
 anchor remain refused by qualification constructors. Shared-anchor contamination
 gates Q-CONTRACTS-anchor and Join, after core contracts and Left have run.
 
-Run `python3 crates/scupper-mac/tests/r7_mutations.py` for portable assertion
+Run `python3 -I crates/scupper-mac/tests/r7_mutations.py` for portable assertion
 mutants. They include listed-empty absence, no flush after a complete first None,
 optimizer mode, restore continuation, the contracts job label, golden mismatch
 classification, vanished evidence entries, incomplete anchor reads, parse errors,
@@ -626,7 +635,7 @@ non-aborting state errors and inventory-difference verdicts. Original source byt
 are restored on every exit; evidence is
 kept under target/r7-mutants until the required final target cleanup.
 
-R7 verification traces record `verification_kind:Lockdown` or
+Contract verification traces record `verification_kind:Lockdown` or
 `verification_kind:Installed(PreTunnel)` / `Installed(Joined)`, followed by
 `:verification_protected:true` or `false`. Q-E2E rejects every Installed Protected
 candidate, including one masked before the end of a tick; Lockdown Protected
@@ -708,7 +717,65 @@ on a runner. Their aggregate control files are
 `desc-classes.json` and `desc-bounds.json`. The two production descendant review
 flags remain false. These cases exercise the shared recursive read through the
 qualification IO adapter; production IO inventory completeness is covered separately
-by the R7 evidence.
+by the anchor protocol evidence.
 
 Foreign writers are assumed quiescent during Leave. Enumeration is not a
 snapshot; repeated scans only mitigate concurrent changes.
+
+The `native-undo-quiescence-always-true` mutant exercises the portable journal
+undo combinator. The macOS closure that supplies job-absence evidence is covered
+by the artifact source guard; that native closure is not executed by the portable
+mutation test. The journal test removes its temporary directory during unwinding.
+Dead-man arming retains only the last launchd poll status and writes it after
+polling, avoiding one new evidence file per poll.
+
+## Measurement limits
+
+Measurement pins cover 24H232 and 25G332. They do not enable production
+descendant coverage. These limits describe the retained evidence; they do not
+establish additional native measurements.
+
+Q-DESCENDANTS retains findings for every parent, including `""`, `scupper-qual`
+and `scupper-qual/children`. Attribute each finding by its recorded parent before
+using it as evidence about the disposable subtree. pfctl hides reserved `_pf`
+anchors at every level and root names beginning with `_` without `-v`; a stable
+kernel-only ancestor name can therefore produce a ContractViolation independently
+of the disposable subtree. That conservative verdict remains intentional.
+
+The deep missing-parent text `Anchor '<full -a path>' not found.` is inferred
+from pfctl's formatting; the observed diagnostic covers only
+`Anchor 'scupper-qual' not found.`. The full deep-path diagnostic requires native
+confirmation. An unexpected diagnostic remains unpinned and Inconclusive.
+
+Expected outcomes depend on the measurements that have been reviewed:
+
+- Q-FLUSH TCP `ESTABLISHED:ESTABLISHED` is reviewed through each build's
+  `measurement-review.json` and `states-v-tcp.txt`; absence of a TCP pin no
+  longer forces an Inconclusive result.
+- Reviewed builds skip multiline anonymous inline loading and report the skip.
+  Unreviewed multiline rejection remains unpinned and Inconclusive; cleanup
+  failure is declared and surfaced in Q-RESTORE.
+- Direct `_x` and `qchild/_x` refusals are pinned by CI 45478867692. Those exact
+  rejections do not force Inconclusive when all remaining measurements complete.
+  Accepted foreign underscore content cannot be removed through the adapter's
+  currently qualified operations and still fails restoration.
+- Q-ANCHOR is Inconclusive if any global UDP record falls outside
+  `SINGLE:NO_TRAFFIC` / `NO_TRAFFIC:SINGLE`, including `MULTIPLE:MULTIPLE`.
+
+Tuples establish presence, not kernel identity. Hooked Q-ANCHOR iterations reuse
+one socket pair. Q-FLUSH selects the first matching directed tuple per loopback
+pair; measuring both directions remains part of the pending `-vv` identity
+decision. Recurring tuples after a flush are Inconclusive.
+
+Child staging validates root-owned, non-writable parents before path identity
+checks and unlinking. The residual root-only path replacement race remains
+outside the non-root interference contract. Process kill confirmation retries all
+Incomplete observations to its original deadline, including pid-less churn;
+the separate bounded process-contract retry excludes this process and its spawned
+scratch children.
+
+The portable probe test selects the missing-header branch in a copy of the header
+without redefining compiler builtins. Apple compiler execution still requires the
+macOS CI job. The portable undo mutant exercises its combinator; the native job
+absence closure has a source guard and requires macOS execution for runtime
+coverage.

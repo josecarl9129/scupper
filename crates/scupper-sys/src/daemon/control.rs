@@ -1086,13 +1086,13 @@ mod round_two_tests {
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         let owner = rustix::process::geteuid().as_raw();
         let group = Some(rustix::process::getegid().as_raw());
-        // Bind via a directory capability to keep sockaddr_un short in deep worktrees.
+        // Bind via a directory capability to keep sockaddr_un short in deep checkout paths.
         let dir = fs::File::open(&root).unwrap();
         let socket_root = std::path::PathBuf::from(format!("/proc/self/fd/{}/.", dir.as_raw_fd()));
         let path = socket_root.join("control.sock");
         drop(UnixListener::bind(&path).unwrap());
         if let Err(error) = fs::set_permissions(&path, fs::Permissions::from_mode(0o660)) {
-            // Some shared worktree filesystems cannot chmod Unix sockets.
+            // Some shared checkout filesystems cannot chmod Unix sockets.
             // Refusal is mandatory there; never turn this into a mode bypass.
             assert!(
                 matches!(

@@ -54,7 +54,7 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        // All new test artifacts stay inside the current worktree.
+        // All new test artifacts stay inside the current checkout.
         let parent = std::env::var_os("CARGO_TARGET_TMPDIR")
             .map_or_else(
                 || {

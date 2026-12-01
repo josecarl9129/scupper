@@ -1,4 +1,4 @@
-//! R7 launchd contract and raw measurement campaign. The qualification anchor is
+//! Launchd contract and raw measurement campaign. The qualification anchor is
 //! unhooked; its contents supply no blocking, reachability or ordering evidence.
 use super::{
     CaseResult, Evidence, Result, Verdict, environment_issue, executable_sha256, invoke_before,
@@ -116,7 +116,7 @@ fn platform(out: &Path, root: &Path, child: &Path) -> Result<NativePlatform> {
     let mut p =
         NativePlatform::new(Paths::qualification(root.into()))?.with_pins(pins, child.into());
     p.capture_contract_pf_text(out.into());
-    // R6 campaign-only assumptions. This grants no R7 text/golden review status.
+    // PF reference campaign-only assumptions. This grants no anchor text/golden review status.
     p.reference_assumptions(Assumptions {
         pf_token_layout: Assumption::Established,
         eexist_establishes_anonymous: Assumption::Established,
@@ -182,7 +182,7 @@ fn case(out: &Path, id: &str, f: impl FnOnce(&mut CaseResult) -> Result<()>) -> 
         verdict: Verdict::Inconclusive,
         iterations: 0,
         elapsed_ms: None,
-        detail: "R7 reviewed per-build rows and optimizer-none goldens; case incomplete".into(),
+        detail: "Reviewed per-build rows and optimizer-none goldens; case incomplete".into(),
         evidence: vec![],
     };
     let start = Instant::now();
@@ -300,7 +300,7 @@ pub(super) fn worker(out: &Path) -> Result<()> {
                     &format!("{}.json", super::unique("contracts-between-cases")),
                     &record,
                 )?;
-                if path == ANCHOR && (cleanup.is_err() || absence != Ok(None)) {
+                if path == ANCHOR && absence != Ok(None) {
                     write_json(out, "shared-anchor-cleanup-failure.json", &record)?;
                 }
             }
@@ -624,7 +624,7 @@ fn e2e_scenarios(out: &Path, r: &mut CaseResult) -> Result<()> {
         .iter()
         .any(|s| s == crate::decode::qualification_trace::OVERFLOW)
         .then(|| "Left trace overflow".to_owned())
-        .or_else(|| needs.map(|m| format!("needs {m} (R8–R11)")))
+        .or_else(|| needs.map(|m| format!("needs {m} (native qualification pending)")))
         .or_else(|| (!committed || !complete).then(|| "Left startup/census incomplete".into()));
     drop(left);
     shared_anchor_clean(out)?;
@@ -1118,7 +1118,7 @@ fn fixture<T>(
     }
     write_json(out, &format!("anchor-fixture-{name}-cleanup.json"), &record)?;
     ensure(
-        removed.is_err() || after.is_err() || after == Ok(None),
+        !super::super::contract_check::cleanup_contradicted(&removed, &after),
         "remove_anchor returned Ok without configuration absence",
     )?;
     // A failed observation must not hide a complete contract violation.

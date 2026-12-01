@@ -1296,9 +1296,9 @@ fn samples(sys: &dyn System, held: &NetnsHandle, iface: &str) -> io::Result<Snap
     }
 }
 // WireGuard counts accepted initiations (148), responses (92), and transport.
-// Preserve round 5's stronger rule: a newer handshake plus receive growth that
+// Preserve the stronger receipt rule: a newer handshake plus receive growth that
 // cannot be gateway responses alone. Repeated/ambiguous multiples of 92 remain
-// unconfirmed. Client initiation is accepted evidence under the round 5 contract.
+// unconfirmed. Client initiation is accepted evidence under the receipt contract.
 // Residual N3 window: response (92) + client initiation (148) = 240 can satisfy
 // this rule even if confirmation and the response to the initiation were lost;
 // the client may still wait up to its next 5 s retry. Counters cannot distinguish

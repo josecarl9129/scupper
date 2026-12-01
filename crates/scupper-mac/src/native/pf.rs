@@ -14,7 +14,7 @@ impl NativePlatform {
         self.pf_text_out = out;
         self.pf_contract_capture = false;
     }
-    /// Opt in to full R7 adapter text capture without widening R6 accounting.
+    /// Opt in to full anchor adapter text capture without widening PF reference accounting.
     #[cfg(feature = "qualification")]
     pub fn capture_contract_pf_text(&mut self, out: std::path::PathBuf) {
         self.pf_text_out = Some(out);

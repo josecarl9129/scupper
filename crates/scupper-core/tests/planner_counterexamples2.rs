@@ -1,4 +1,4 @@
-//! Counterexamples for the M2-2l fix round (planner re-review).
+//! Planner counterexamples for safety budgets, latch persistence and configuration drift.
 #![allow(clippy::unwrap_used)]
 use scupper_core::{
     config::{GatewayId, parse_site, validate},

@@ -34,6 +34,12 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
     #[test]
     fn journal_undo_retains_entries_when_restartable_job_remains() -> Result<()> {
         let out = std::env::var_os("CARGO_TARGET_TMPDIR")
@@ -49,6 +55,7 @@ mod tests {
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
         fs::create_dir_all(&out)?;
+        let _cleanup = Cleanup(out.clone());
         let result = (|| -> Result<()> {
             let journal = concat!(
                 "{\"kind\":\"r4-job\",\"path\":\"system/net.scupper.qual.r4-exit\"}\n",

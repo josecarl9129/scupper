@@ -386,14 +386,14 @@ impl Root {
         Self::with_text(&site_text(runner), handle)
     }
     pub fn with_text(text: &str, handle: &NetnsHandle) -> Self {
-        // Keep fixture sockets below sockaddr_un's path limit in deep worktrees.
+        // Keep fixture sockets below sockaddr_un's path limit in deep checkout paths.
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
             .parent()
             .unwrap();
         // Cargo only supplies this for integration tests; CLI lib tests also
-        // include this module. Keep their fallback inside the worktree.
+        // include this module. Keep their fallback inside the checkout.
         let temporary = option_env!("CARGO_TARGET_TMPDIR")
             .map_or_else(|| workspace.join("target/tmp"), PathBuf::from);
         let temporary = temporary

@@ -483,7 +483,7 @@ fn cleanup_uses_reviewed_underscore_bytes_and_retained_empty_listings() {
         let observed = &review["inline_multiline"]["normalized_observations"];
         assert_eq!(
             observed["after_parent_flush"]["rule_bearing_child_survives"], true,
-            "assertion failed: R7 parent flush does not remove anonymous content"
+            "assertion failed: parent flush does not remove anonymous content"
         );
         let mut io = Fake::default();
         let root = "sq80000/a0";
@@ -504,7 +504,7 @@ fn cleanup_uses_reviewed_underscore_bytes_and_retained_empty_listings() {
                 refusal["stderr"].as_str().unwrap().as_bytes()
             ),
             Err(SysError::Failed("pfctl refuses _-anchor modification")),
-            "assertion failed: R7 underscore refusal drift"
+            "assertion failed: underscore refusal drift"
         );
         let paths = paths_to(root, &child);
         let result = cleanup_paths(&mut io, &Build::fixture("24H232"), root, &paths);

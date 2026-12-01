@@ -1,4 +1,4 @@
-/* Harmless R4 fixture. Every long-lived mode has a 120-second hard lifetime. */
+/* Harmless tool qualification fixture. Every long-lived mode has a 120-second hard lifetime. */
 #define _DARWIN_C_SOURCE 1
 #include <errno.h>
 #include <fcntl.h>
@@ -102,7 +102,7 @@ int main(int argc, char **argv) {
         if (listener < 0 || bind(listener, (struct sockaddr *)&address_un, sizeof(address_un)) != 0) return 16;
         /* Bind without ever listening: even a fleeting listen/close interval
          * could legitimately satisfy a concurrent observation. Leave a root-
-         * owned, single-link stale inode and a live utun. Journaled by R4. */
+         * owned, single-link stale inode and a live utun. Journaled by tool qualification. */
         close(listener);
 #endif
         /* Neither fixture keeps a UAPI listener. The native adapter must refuse

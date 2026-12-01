@@ -12,7 +12,7 @@ pub enum Verdict {
     ContractViolation,
     /// The experiment confirmed its stated assumption.
     AssumptionHolds,
-    /// The experiment refuted an assumption; retained for owner review.
+    /// The experiment refuted an assumption; retained for evidence review.
     AssumptionRefuted,
     /// Missing or unsuitable environment; never qualifies a build.
     Inconclusive,
@@ -290,7 +290,7 @@ mod tests {
         assert!(workflow.contains("matrix.group == 'store' && 10"));
         // Every group whose worker starts via launch_job needs the bootstrap helper.
         let helper = workflow
-            .split("- name: Compile R4 harmless tool helper")
+            .split("- name: Compile harmless tool helper")
             .nth(1)
             .and_then(|rest| {
                 rest.lines()
@@ -419,7 +419,7 @@ mod tests {
         )));
         assert!(native.contains("continue-on-error: ${{ matrix.group == 'probe-hijack' }}"));
         let step = native
-            .split("- name: Kill native R4")
+            .split("- name: Kill native tool")
             .nth(1)
             .ok_or("mutant step")?
             .split("- name: Preflight")

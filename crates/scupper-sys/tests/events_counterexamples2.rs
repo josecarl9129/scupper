@@ -1,4 +1,4 @@
-//! Re-review counterexamples for the 2m fix round. Requires `--features testing`.
+//! Event sequence counterexamples for outage recovery. Requires `--features testing`.
 #![cfg(feature = "testing")]
 #![allow(clippy::unwrap_used)]
 use scupper_proto::{Actor, EventKind, GatewayId, UnixSeconds};

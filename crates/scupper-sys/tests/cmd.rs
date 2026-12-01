@@ -436,7 +436,7 @@ fn shared_userspace_sockets_block_every_namespace_wg_device_command() -> Result<
     let sys = FakeSystem::new(0).with_wireguard_socket_dirs(dirs.to_vec());
     for dir in &dirs {
         let path = dir.join("wg0.sock");
-        // Keep the actual socket under TMPDIR even in long worktree paths;
+        // Keep the actual socket under TMPDIR even in long checkout paths;
         // sockaddr_un cannot hold the complete absolute path on those systems.
         let directory = std::fs::File::open(dir)?;
         let socket =

@@ -1,4 +1,4 @@
-"""Safety mutants. Run only after green gates, in a clean worktree.
+"""Safety mutants. Run only after green gates, in a clean checkout.
 
 An optional reviewed baseline patch is applied by this script itself and restored
 on exit. All mutations and baseline edits restore exact bytes in finally and
@@ -17,7 +17,7 @@ def guarded_run(run, mutated_paths):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline-patch', type=Path,
                         help='Apply reviewed edits ourselves, only after a clean-target check; restore them on exit.')
-    parser.add_argument('--resource-only', action='store_true', help='Core: run just R0 and expected-policy kind mutants.')
+    parser.add_argument('--resource-only', action='store_true', help='Core: run just full-verification and expected-policy kind mutants.')
     parser.add_argument('--budget-seconds', type=float, default=900,
                         help='Separate wall-clock mutation budget (default: 900 seconds).')
     args = parser.parse_args()
@@ -72,7 +72,7 @@ def run_mutants(args):
         print('command=' + ' '.join(command_args[0]) + '; exit=' + str(result.returncode), flush=True)
         return result
     Path('target/run6-fix1/mutants').mkdir(parents=True, exist_ok=True)
-    """Run from the worktree root; each mutation must fail with a finite counterexample.
+    """Run from the checkout root; each mutation must fail with a finite counterexample.
 
 Restores lifecycle source and regression seeds even if a mutation check fails.
 """
@@ -83,7 +83,7 @@ Restores lifecycle source and regression seeds even if a mutation check fails.
     original = original_bytes.decode()
     original_seeds = seeds.read_bytes()
 
-    # Move the existing suffix wait ahead of the safety prefix (fix-4 regression).
+    # Move the existing suffix wait ahead of the safety prefix.
     wait = '''        if let Some(delay) = self.rejoin_delay {
             self.pending.push(Step::Backoff {
                 until: now.saturating_add(delay),
@@ -96,7 +96,7 @@ Restores lifecycle source and regression seeds even if a mutation check fails.
     assert m4.count(needle) == 1
     m4 = m4.replace(needle, wait + needle)
 
-    # Remove the one-second wait following a Repair verification result (fix-5 B-1).
+    # Remove the one-second wait following a Repair verification result.
     needle = """                            if !held_background {
                                 self.closing_wait(Step::VerifyPreTunnel, now);
                             }"""

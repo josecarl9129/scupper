@@ -1,4 +1,4 @@
-"""Safety mutants. Run only after green gates, in a clean worktree.
+"""Safety mutants. Run only after green gates, in a clean checkout.
 
 An optional reviewed baseline patch is applied by this script itself and restored
 on exit. All mutations and baseline edits restore exact bytes in finally and
@@ -17,7 +17,7 @@ def guarded_run(run, mutated_paths):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline-patch', type=Path,
                         help='Apply reviewed edits ourselves, only after a clean-target check; restore them on exit.')
-    parser.add_argument('--resource-only', action='store_true', help='Core: run just the two R0 policy mutants.')
+    parser.add_argument('--resource-only', action='store_true', help='Core: run just the two full-verification policy mutants.')
     parser.add_argument('--only', action='append', default=[], help='Run only these exact engine mutant labels.')
     parser.add_argument('--budget-seconds', type=float, default=900,
                         help='Separate wall-clock mutation budget (default: 900 seconds).')
@@ -71,7 +71,7 @@ def run_mutants(args):
         kwargs['timeout'] = min(kwargs.get('timeout', 180), remaining)
         return subprocess.run(*command_args, **kwargs)
     Path('target/run6-fix1/mutants').mkdir(parents=True, exist_ok=True)
-    """Run-6 safety mutants. Run from the worktree root; sources are always restored.
+    """Run-6 safety mutants. Run from the checkout root; sources are always restored.
 
 A kill requires a named assertion failure, never a build failure. Existing core
 mutations, including the two new policy checks, run through the core script.
@@ -203,7 +203,7 @@ mutations, including the two new policy checks, run through the core script.
         assert not unknown, 'Unknown mutant labels: ' + repr(unknown)
         mutants = [mutant for mutant in mutants if mutant[0] in args.only]
 
-    # Preserve the brief's priority order within the separate mutation budget.
+    # Preserve the defined priority order within the separate mutation budget.
     priority = ['M1 remove D wait only', 'M1 remove reservation gate only', 'M2 restart enters Stuck', 'M3 no settled eviction', 'M3 Leave refuses full window', 'M3 full Join enters Stuck', 'S1 text ignores mask', 'Expose Protected in PersistBlocked', 'S3 blocked equality skips write', 'S5 installed uses platform qualification', 'S6 Left commit has no backoff', 'S4 handshake does not supersede D wait', 'S7 Stuck strands queued completion', 'S8 ignore uncommitted pfctl orphan', 'S9 Left publication ignores open fence', 'S9 reload on every held gap']
     mutants.sort(key=lambda mutant: priority.index(mutant[0]) if mutant[0] in priority else len(priority))
 

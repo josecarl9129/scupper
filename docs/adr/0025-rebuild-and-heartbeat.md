@@ -29,7 +29,7 @@ Without high availability (ADR 0024), the loss of the gateway host must be detec
   fault, including durable-write failure, is paged only by monitor timeout, not
   immediately; the on-host `client-session-history-alert` event still fires. `ok_only`
   never pages immediately anyway. The timeout bounds the continuous absence of success,
-  so brief recoveries to 0 can reset it repeatedly. A real serving failure visible only
+  so short recoveries to 0 can reset it repeatedly. A real serving failure visible only
   as stale handshakes remains exit 0 after reconstruction under the unchanged Protected-with-stale policy. Relative to 0.1.3, reset combined with peer-missing, expired-unconfirmed, telemetry-unavailable or history-unavailable warnings loses the exemption
   and receives ordinary failure reporting; this narrowing enforces the sole-cause rule.
   Missing peers, expired-unconfirmed sessions, `ClientSessionTelemetryUnknown`, other

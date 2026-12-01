@@ -41,7 +41,7 @@ pub(crate) const PRODUCTION_CONTROL: &str = "/private/var/db/scupper/run/scupper
 
 const UNIMPLEMENTED: SysError = SysError::Failed("native: not implemented");
 
-// R8 replaces this qualification-only provisional check with the OD5 handoff.
+// The planned OD5 handoff supersedes this qualification-only provisional check.
 fn corroborating_socket(name: &str, listeners: &[PathBuf]) -> bool {
     let socket = Path::new("/var/run/wireguard").join(format!("{name}.sock"));
     let directory = std::fs::symlink_metadata("/var/run/wireguard")
@@ -486,7 +486,7 @@ impl NativePlatform {
         }
         self.observe_child_utun(index, deadline)
     }
-    // Qualification-only provisional corroboration; R8 replaces it with the OD5
+    // Qualification-only provisional corroboration, to be replaced by the OD5
     // utun fd handoff (see the foreground launch in spawn).
     fn observe_child_utun(&mut self, index: usize, deadline: Deadline) -> Result<Child, SysError> {
         let pid = self.records.history[index].pid;

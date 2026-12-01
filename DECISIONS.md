@@ -23,7 +23,7 @@ Remove the L44 positive TCP retry. Add daemon-L54 for one Unknown tick, no false
 OK during session loss, client-side handshake evidence and a first-attempt TCP
 canary within five seconds after recovery. Keep captures through service checks.
 
-## 2026-11-14: Gateway session history, fix round 8
+## 2026-11-14: Gateway session history retention
 
 New provisioning commits incarnation-bound EMPTY/never-served history. Boot/check
 never create it; first daemon/sampler start consumes EMPTY durably before clients
@@ -45,7 +45,7 @@ verdict. The original heartbeat 600 s session-only grace is superseded by the
 renewals intentionally accept their fsync cost; root snapshot rollback remains
 undetectable. The check-only lab provisions explicitly and uses the product sampler.
 
-### Round 9r: latch crash safety without delaying forwarding closure
+### Latch crash safety without delaying forwarding closure
 
 Latching containment creates the presence-means-latched /run marker synchronously,
 closes forwarding, persists the latch within a bounded budget, finishes tightening,
@@ -60,35 +60,37 @@ Ingress quarantine resolves only after a verified lift with client output availa
 disconnect and exit unavailability deliberately keep it active, including after a
 restart. Stop-time alerts remain journaled for the next daemon process to deliver.
 
-### Round 9s: finish containment before durable latch storage
+### Finish containment before durable latch storage
 
-This user-approved order supersedes the 9r order above: synchronously create the
-/run latch-uncertain marker (record failure and continue), close forwarding,
-complete every remaining containment operation, persist the latch within its
-bounded budget, then publish events before restoring anything. Forwarding zero
+This order supersedes "Latch crash safety without delaying forwarding closure"
+above: synchronously create the /run latch-uncertain marker (record failure and
+continue), close forwarding, complete every remaining containment operation,
+persist the latch within its bounded budget, then publish events before restoring anything. Forwarding zero
 does not stop tc mirred redirects. No durable latch-storage wait may delay tc
 removal, foreign-link closure, containment LinkDown or conntrack flushing. Restore-group
 hardening stays with its create/reconfigure operation, and a ruleset load must
 repeat the earlier conntrack flush because it invalidates that proof. This applies
 to durable latch storage: client-LinkDown session hooks retain bounded storage
 waits (about 150 ms before down, up to about five seconds for tracking after down),
-which can delay later containment such as conntrack flushing. Round 9t qualifies
-this residual rather than moving the lifecycle fences. Duplicate planned
+which can delay later containment such as conntrack flushing. The timing contract
+qualifies this residual rather than moving the lifecycle fences. Duplicate planned
 containment LinkDowns are coalesced with the failed-forwarding fallback.
 
-The 9r claim that its ordering removed the storage-dependent leak window was
-incorrect for tc redirects and foreign-link bypasses; 9s removes that window.
+The earlier "Latch crash safety without delaying forwarding closure" decision
+incorrectly claimed to remove the storage-dependent leak window for tc redirects
+and foreign-link bypasses. "Finish containment before durable latch storage"
+removes that window.
 The /run marker covers process crashes, including before the durable write, but
 does not survive reboot. Crash plus reboot before durability remains a known gap.
 
 The earlier ingress-lift and stop-delivery descriptions record existing product
-behavior, not fresh user approval in this round. Strict client-output proof can
-leave an ingress incident active throughout disconnect or exit unavailability;
+behavior. Strict client-output proof can leave an ingress incident active
+throughout disconnect or exit unavailability;
 this prevents a false resolve but delays recovery notification. Journaling stop
 alerts for the next process preserves them across restart but delays delivery
-indefinitely after a final stop. Reconsidering those tradeoffs is deferred; 9s
-preserves the existing gates and alert delivery behavior.
-
+indefinitely after a final stop. Reconsidering those tradeoffs is deferred;
+"Finish containment before durable latch storage" preserves the existing gates
+and alert delivery behavior.
 
 ## 2026-11-19: Neutral heartbeat logs for verified session readiness
 
@@ -171,8 +173,7 @@ are recorded even if a delivery is in flight. Events use the existing bounded
 asynchronous writer and retention limits, never raw diagnostics, addresses or the
 secret monitor URL.
 
-
-### Mac 5a2a round 2: durable session history and checked Recovery exit
+### Mac 5a2a: durable session history and checked Recovery exit
 
 Historical rules for the removed session markers, effect history, Recovery slot
 and bounded history store (superseded by the resource-model engine, see DESIGN §14).
@@ -355,7 +356,7 @@ installs no enforcement and has no hold. Retain the error for status and refuse
 Join until the user runs Leave, which clears it. This also covers the startup
 invariant Stuck (helper not a group leader or not a launchd child): commit
 `internal_error` before the fence, but run no tools or cleanup effects under the
-invalid identity (review 05a2r6-fix1 M-A). Status instructs the user to run Leave.
+invalid identity. Status instructs the user to run Leave.
 
 When Stuck would be entered while Join is intended and this incarnation has
 never had a verified pre-tunnel or joined proof, commit `internal_error` if
@@ -363,8 +364,7 @@ storage allows and return the explicit Restart outcome. The caller exits
 non-zero so launchd restarts the helper into the verified hold above; the engine
 never calls `process::exit`. Keep Stuck in process after this incarnation has
 verified blocking, and for Left without Join intent. Launchd's throttle bounds
-restart loops; each iteration starts the blocking plan before any rejoin
-(review 05a2r6-fix1 S-A).
+restart loops; each iteration starts the blocking plan before any rejoin.
 
 Only a waiting speculative D commit may be superseded by an accepted
 observation. A superseded PersistIntent must re-plan the admitted Join and
@@ -373,8 +373,7 @@ rechecks revoke Left publication and name the remaining cleanup item.
 
 Mutants never run in the implementation checkout. Run mutation scripts only in
 a disposable copy (a separate git checkout at the same commit), so a killed
-script cannot leave a mutant in code that will be committed (review
-05a2r6-fix1 S-E, run 6 M-1).
+script cannot leave a mutant in code that will be committed.
 
 ## 5a2 Stuck while join is intended: emergency lockdown in process, no Restart (2026-11-17)
 
@@ -401,9 +400,9 @@ and loads nothing. This unblocked state is an explicit residual.
 One bounded load-and-global-verification attempt runs at a time, using platform
 tool deadlines and reaping, with a one-second retry after completion. Emergency
 pf enablement follows the reference decision recorded below. Leave removes the
-anchor and does not disable global pf. Full R0 verification includes global hooks, traversal, tool
-integrity and state evidence. Pf-off, anchor loss and readback drift revoke the
-evidence and reload. Stuck always publishes NotProtected("internal"), with a
+anchor and does not disable global pf. Full protection verification includes
+global hooks, traversal, tool integrity and state evidence. Pf-off, anchor loss
+and readback drift revoke the evidence and reload. Stuck always publishes NotProtected("internal"), with a
 separate emergency_blocking_verified field, and never Protected.
 
 Leave revokes emergency retries first, then cancels and reaps outstanding tools,
@@ -426,11 +425,11 @@ operation, then pending Leaves, preserving multiple newly created queued-Join
 cancellations. Join admission reserves one of the eight replay slots for Leave;
 at most seven unsettled/queued Join admissions can coexist.
 
-SF-6 is deferred to run 7: a stray helper with an invalid identity can still
+Historical single-instance gap: a stray helper with an invalid identity can still
 attempt the internal_error commit without an exclusive single-instance lock.
-Concurrent incarnations can interfere with the snapshot pair. Run 7 must cover
-two writers and decide the lock/commit ownership boundary. No mutation scripts
-were run in this checkout or in this round.
+Concurrent incarnations can interfere with the snapshot pair. The single-instance
+lock decision below addresses the lock/commit boundary and requires two-writer
+coverage. No mutation execution supports this historical entry.
 
 ## 5a2 emergency lockdown: pf enable and unreserved references; Leave under a failed invariant (2026-11-17)
 
@@ -453,10 +452,9 @@ acquisition residual remains implemented.
   - Leave releases only tokens it knows it owns.
   - Residual (accepted): a crash loop under failing storage can accumulate up to one unaccounted reference per
     incarnation. They keep pf enabled until reboot or manual release, and never weaken blocking.
-- **Leave under a failed startup invariant is refused** (the earlier decision is restored; review 05a2r6-fix3 S-4).
+- **Leave under a failed startup invariant is refused** (the earlier decision is restored).
   Running the fixed cleanup from a stray, non-launchd instance could kill the live helper's child and undo its
   state. Status names the misconfiguration; 5a3 setup checks launchd ownership.
-
 
 ## 5a2 emergency lockdown: reference-free enable fallback (2026-11-17)
 
@@ -464,7 +462,7 @@ Historical semantic-mismatch veto and storage-wait description
 (superseded by the resource-model engine, see DESIGN §14). Later decisions
 require enablement after our own load and sliced storage waits.
 
-Amends "emergency lockdown: pf enable and unreserved references" (review 05a2r6-fix4 M-1).
+Amends "emergency lockdown: pf enable and unreserved references".
 - A definite NotStarted (pfctl never ran) consumes nothing.
 - The reserved path keeps its normal accounting.
 - When no accounted `-E` is allowed (the allowance is used, the cap is full, or the outcome is ambiguous), the
@@ -495,8 +493,7 @@ and ambiguous tokens are never released without the existing ownership evidence.
 
 ## 5a2 emergency lockdown: always enable after our own load (2026-11-17)
 
-Amends “emergency lockdown: pf enable and unreserved references” (review
-05a2r6-fix5 D-1).
+Amends “emergency lockdown: pf enable and unreserved references”.
 
 After our own successful `load_anchor`, the emergency path always enables pf:
 reserved `-E`, otherwise the reference-free `-e` fallback. A read-back that parses
@@ -514,11 +511,12 @@ knowledge without claiming verification. A definite `NotStarted` acquisition
 settles its reservation, uses `-e`, and backs off further reserved attempts with
 the same 1–60 s schedule to bound snapshot writes if both commands keep failing.
 
-Run 7a covers these decisions, typed capture errors, generated emergency and Stuck
-fault tables, and Leave/reference rows. Crash boundaries, two-incarnation and
-single-instance behavior, and post-exit requests are run 7b. Mutants run only in
-the coordinator’s disposable run-7c checkout. Real-adapter contracts (EEXIST,
-NotStarted versus Unknown, and tool pinning across OS updates) remain run 8/5a2c.
+Engine tests cover these decisions, typed capture errors, generated emergency and
+Stuck fault tables, and Leave/reference rows. Separate tests cover crash
+boundaries, two-incarnation and single-instance behavior, and post-exit requests.
+Mutants require a disposable checkout. Real-adapter contracts (EEXIST,
+NotStarted versus Unknown, and tool pinning across OS updates) require native
+qualification.
 
 ## 5a2 emergency reload recovery and known storage failure (2026-11-17)
 
@@ -526,7 +524,7 @@ Historical reservation timing and post-load acceptance details
 (superseded by the resource-model engine, see DESIGN §14). Later storage-slicing
 and guarded read-back rules apply; known-storage-failure fallback remains current.
 
-Amends the run-7a reload and reservation rules (review 05a2r7a, fix 1).
+Amends "5a2 emergency lockdown: always enable after our own load" above.
 Reload backoff covers present but unequal or unreadable observations after a
 successful own load. Positive absence from either cheap checks or read-back
 resets it to one second, measured from the last load attempt; repeated absence
@@ -549,11 +547,10 @@ Storage whose failure is not yet known still uses reserve-before-effect. The
 reservation budget is `2 × command_deadline + 1 closing cadence` (11 seconds
 with production timings), plus a command deadline if acquisition itself hangs
 (16 seconds total). This replaces the earlier “two write deadlines” description;
-the commit has one overall budget shared by both copies. The run-7a model
+the commit has one overall budget shared by both copies. The earlier storage model
 measured 5 seconds for the first storage hang (11 seconds was the conservative
 bound). This historical budget is superseded by the decision below. Always
 enabling with `-e` before `-E` would change the reference model.
-
 
 ## 5a2 emergency reservation deadline; single-instance lock (2026-11-17)
 
@@ -562,7 +559,7 @@ unqualified post-load acceptance (superseded by the resource-model engine, see D
 Later decisions retain total storage budgets with one-second maintenance slices
 and permit stateless containment on structural lock failure.
 
-- **Emergency reservation deadline** (review 05a2r7a-fix1 F3 and D-1). The emergency path's reservation commit gets
+- **Emergency reservation deadline**. The emergency path's reservation commit gets
   a short deadline of 1 s, used only there.
   - On timeout it takes the existing failed-commit path: the unreserved or `-e` enable.
   - Reserve-before-effect is kept, and the first unknown storage hang costs about 1 s, not 5 to 16 s.
@@ -606,7 +603,7 @@ backoff, at most one attempt per second. A writer racing both observations with
 the same foreign text remains observationally indistinguishable; acceptance of
 raw text grants no verification. Persistent cheap absence (including hook loss)
 causes at most one reload and one state flush each second. A missing main hook
-still prevents anchor enforcement; hook repair/qualification remains for run 8.
+still prevents anchor enforcement; hook repair still requires native qualification.
 Repeated external pf disable under blocked storage consumes at most the one
 unreserved `-E` allowance in an incarnation and uses reference-free `-e` thereafter.
 
@@ -618,7 +615,6 @@ failed-commit and unreserved-allowance flags are intentionally incarnation-local
 The fake models lock contention, storage sharing and process-lifetime release;
 fd flags, filesystem validation and real process inheritance remain adapter
 contracts to be qualified on macOS in 5a2c.
-
 
 The crash matrix also covers a held restart with durable internal error and two
 uncertain acquisition reservations. Neither reservation may be freed on the same
@@ -633,8 +629,7 @@ arm emergency protection again. Ordinary Recovery's core prefix is unchanged.
 
 ## 5a2 lock failure other than contention: best-effort lockless lockdown (2026-11-17)
 
-Problem (review 05a2r7b H1 and the open lock question): when the lock fails for a
-non-contention reason, no instance can ever lock, so a join-intended Mac would
+Problem: when the lock fails for a non-contention reason, no instance can ever lock, so a join-intended Mac would
 never block. This supersedes the earlier refusal on structural lock errors.
 
 Decision (best-effort mitigation, not a guarantee):
@@ -675,13 +670,13 @@ Residuals: traffic can escape before the first lockdown at boot or during a
 failed flush. The earlier before-networking boot requirement is narrowed by the
 2026-11-20 resource-model decision: best-effort early load, measured boot gap,
 no Mac first-packet guarantee. Apple treats PF as an unsupported API, so version-specific behaviour
-needs qualification. Run 8 qualification must confirm that two consecutive
+needs qualification. Native qualification must confirm that two consecutive
 `pfctl -sr -a` reads of our own load are byte-identical on every supported build,
 without verbose counters or nondeterministic ordering.
 
 ## 5a2 locked emergency: stateless lockdown before the start fence (2026-11-17)
 
-Problem (review 05a2r7b-fix1 N1): the locked emergency needed a complete inventory,
+Problem: the locked emergency needed a complete inventory,
 a closed start fence and closed reaping before it loaded Lockdown. It therefore
 blocked less than the lockless fallback.
 
@@ -751,7 +746,7 @@ fenced Leave cleanup; a read-only Left observation grants no removal authority.
 
 ## 5a2 locked start: 1 s intent probe before storage reads (2026-11-18)
 
-Problem (review 05a2r7b-fix2 F1): under the lock, the full A/B storage reads can
+Problem: under the lock, the full A/B storage reads can
 spend about 37 s before containment, while the lockless path decides within 1 s.
 
 Decision: apply the lockless intent rule immediately after taking the lock.
@@ -876,7 +871,7 @@ including lockless maintenance, and emits a SafetyEvent. Cancellation/reaping
 continues. An unkillable kernel ioctl can therefore prevent further repair;
 working pfctl remains the assumption behind the containment cadence.
 
-Deliberate R4 availability residual: an uncertain Left intent probe may install
+Deliberate startup availability residual: an uncertain Left intent probe may install
 Lockdown before startup discovers a definite launchd-ownership failure. Startup
 then refuses shared-state writes and Leave, so there is no automatic remover.
 While the installation/ownership issue persists, an administrator can recover
@@ -924,7 +919,7 @@ stale failure visible indefinitely despite Joined protection and settled ownersh
 This is a status/availability reporting defect, not a packet leak or lost reference.
 The deterministic 24-completion recovery case and saved proptest seed cover it.
 
-## 5a2 run 7c-b mutation harness (2026-11-18)
+## 5a2 mutation harness validation (2026-11-18)
 
 Rust flags environment variables, including CARGO_TARGET_*_RUSTFLAGS, are removed.
 Core dumps are inspected only in tracked-tree directories outside target, with
@@ -940,7 +935,7 @@ under-count kills. The two individual frame-guard removals are equivalent becaus
 either wrapper sets the same guard before storage. A shared-predicate mutant
 removes both effects together, reached by the slow stateful-commit test.
 
-## 5a2 run 7c-c1 equivalent guards (2026-11-18)
+## 5a2 equivalent mutation guards (2026-11-18)
 
 `l-035-intent-86`: CopyClass::V.bytes contains the entire authenticated input including the little-endian sequence at bytes 12..20. Equal bytes imply equal decoded sequences, so a == b implies a_seq == b_seq. Check classify_copy sequence extraction and returned bytes.
 
@@ -1000,10 +995,10 @@ this restart policy when its launchd plist is added. No plist exists in the
 current resource-model implementation; the restart contract is required of
 packaging, and is not enforced by the engine itself.
 
-## Run 7c-c2: surviving-mutant equivalence review
+## Surviving-mutant equivalence arguments
 
-These are source equivalence arguments, not measured survivor results. No mutants
-were applied or executed in this run. The inventory in
+These are source equivalence arguments, not measured survivor results. No mutant
+execution supports these arguments. The inventory in
 `crates/scupper-mac/tests/mutants_7c.json` links the witnesses for the other
 requested ids.
 
@@ -1032,7 +1027,7 @@ requested ids.
   unconditionally clears that value through `reset_reload_after_absence` before
   returning the unchanged second read. Inspect the entire capture method,
   including the reset after the assignment.
-- **r-024 (accounting validation, reclassified as test in fix 1):** all five
+- **r-024 (accounting validation test):** all five
   production callers preserve bounded keys, matching evidence and lifecycle
   invariants. Direct engine tests now also exercise the private staging helper
   with three keys and mismatched evidence, requiring refusal and an unchanged
@@ -1069,7 +1064,6 @@ requested ids.
   `next_emergency <= now.saturating_add(1)` immediately before using the bound.
   The deadline witnesses use a reachable now+1 timer, rather than an artificial
   MAX value that would break the invariant.
-
 
 ## Mac helper: resource-model engine replaces the executor and journal (2026-11-20)
 
@@ -1275,7 +1269,6 @@ Carried to 5a2c/5a3 (DESIGN §14 has the native qualification rows):
   Anonymous enable persists independently. Qualify launchd respawn throttling
   after Exit0; shutdown/SIGTERM must not be treated as Leave.
 
-
 ## 2026-11-20 — Confined Darwin FFI boundary
 
 Accept [ADR 0034](docs/adr/0034-darwin-ffi-boundary.md): first-party unsafe code
@@ -1294,10 +1287,9 @@ architecture; it does not automatically qualify another Mac. With the maintainer
 consent and timing, later on-device qualification may collect a separate record
 under the dead-man restore, using inert test anchors for non-network groups.
 
+## 2026-11-24 — 5a2c: anchor intent, descendant coverage and cleanup fences
 
-## 2026-11-24 — 5a2c R7: fix 3 binding decisions
-
-The maintainer accepts fix 2's `engine/protocol.rs` ClearIntent change: only `None`
+The `engine/protocol.rs` ClearIntent contract is: only `None`
 clears anchor intent. `Some("")` and `Some(" \n")` from a nonconforming adapter
 must refuse to clear. Keep the `.is_some()` check; do not restore whitespace
 normalization in the engine.
@@ -1329,10 +1321,9 @@ Under install-failure hold, neither qualified nor unqualified firewalls may
 publish Protected status or an Installed-form Protected candidate. Qualified
 PreTunnel Lockdown verification may be Protected while status remains masked.
 
+## 2026-11-24 — 5a2c: emergency containment and deferred flush obligation
 
-## 2026-11-24 — 5a2c R7: emergency containment and deferred flush obligation
-
-This entry supersedes fix 3's unsupported-build load refusal. Outside the
+This entry supersedes the earlier unsupported-build load refusal. Outside the
 reviewed build table, the adapter attempts only the byte-exact canonical Lockdown
 rendering at its owned anchor, using `pfctl -o none -a <anchor> -f -`. Its result is
 always Unknown, regardless of rc or stderr; rc 0 never establishes success.
@@ -1355,9 +1346,9 @@ native pass-2 timing must confirm the split against the pass-1 sizing evidence.
 Cleanup runs independently of case budgets. Failed cleanup retains journal
 obligations and withholds later dependent uses with its recorded reason.
 
-## 2026-11-24 — 5a2c R7 fix 6: adopted measurement pins and inventory verdict
+## 2026-11-24 — 5a2c: measurement pins and inventory verdict
 
-The fix 6 plan adopts the 24H232 UDP `pfctl -s states -v` bytes from
+The measurement table pins the 24H232 UDP `pfctl -s states -v` bytes from
 CI 45397408312 attempt 2 and the byte-identical full underscore and one-line
 inline rejection rows on 24H232 and 25G332. Each build's measurement review pins
 its own state golden. Only UDP is reviewed; the parser must consume the entire
@@ -1373,10 +1364,9 @@ K minus T is a contract finding "text inventory incomplete"; T minus K is
 "inventory disagreement". Enumeration failure or detected concurrent mutation
 is Inconclusive, and traversal covers the observed union. Q-DESCENDANTS cannot
 be assumption_holds with any finding. Multi-line inline rejections remain
-unpinned. These are adopted maintainer decisions, so no further pin approval is
-required in this checkout.
+unpinned. The measurement reviews record these pins and their evidence provenance.
 
-## 2026-11-24 — 5a2c R7 fix 7: private-header ABI fallback
+## 2026-11-24 — 5a2c: private-header ABI fallback
 
 The probe uses `net/pfvar.h` when present. When public SDKs omit this private
 header, an in-tree mirror pins the XNU-published ruleset size 1092, offsets
@@ -1392,8 +1382,7 @@ issues, retaining those issues in its detail. Stable K/T existence disagreements
 are contract findings even if both child-name sets are empty. These measurements
 do not promote production descendant coverage flags.
 
-
-### 2026-11-24 — R7 fix 8 pass-3 harness review
+### 2026-11-24 — 5a2c: descendant and state measurement evidence
 
 For 24H232 and 25G332, review the supplied pass-3 multiline inline evidence
 (`anchor-children-inline-multiline.json`, facts 1, 2, 4) as measurement only.

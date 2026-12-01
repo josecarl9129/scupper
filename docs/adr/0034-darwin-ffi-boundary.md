@@ -88,7 +88,7 @@ in the flavor-17 API record at offset 32; neither public `proc_bsdinfo` nor
 `extern_proc` exposes it. The C probe and Rust const assertions pin this
 [XNU API wire declaration](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/proc_info_private.h).
 The SDK omits that private header, so the probe declares the wire record just
-as the existing R2 identity probe does; this is not an independent SDK oracle.
+as the existing process identity probe does; this is not an independent SDK oracle.
 
 Ownership and ambiguity rules run first. A remaining pathless live process is
 provably foreign only if its validated UUID differs from every UUID in known
@@ -142,13 +142,13 @@ use O_NONBLOCK, O_NOFOLLOW and bounded preads: fat header/table, each native
 slice header, then at most 1 MiB of load commands total across all slices,
 checking the deadline between reads. A single blocking pread on a hung volume
 can outlast the deadline; pins are root-owned and local. Fat arm64 slices must
-still agree; no implicit arm64e subtype preference is introduced. R4 must report
-the child's observed main-image identity even on partial failure and reject
+still agree; no implicit arm64e subtype preference is introduced. Tool
+qualification must report the child's observed main-image identity even on partial failure and reject
 translated (Rosetta) owned children via `proc_translated`/`P_TRANSLATED`. The
 read-only pin parser supports thin arm64/arm64e and accepts fat files only when
 all native arm64 slices agree.
 
-## R5 snapshot storage: error handling qualification
+## Snapshot storage: error handling qualification
 
 The provisional two-copy namespace is `Paths::production().root` with fixed
 `snapshot-a` and `snapshot-b` names, pending 5a3's installer layout. The adapter
@@ -234,11 +234,11 @@ closed and tool digests still come only from qualification-supplied pins.
 
 5a3 must prevent building the production helper with `qualification` enabled,
 using a production-bin compile_error or a release-binary CI guard. Hook exclusion
-in no-feature library builds alone is not a production-binary guard. R4 native
+in no-feature library builds alone is not a production-binary guard. Native tool
 mutations install helpers from qual-out: the top-level built-binaries manifest
 provides their build provenance, while experiment manifests prove installed copies.
 
-## R6 native pf references and assumption gates
+## Native pf references and assumption gates
 
 The helper's only global enable is pinned `/sbin/pfctl -e`, through the bounded
 mutating tool runner. It takes one anonymous reference, including qualified
@@ -284,8 +284,8 @@ optional qualifications are false. Only the `qualification` feature exposes a
 per-instance override; its variant and native setter are absent in no-feature
 builds. A no-feature exhaustive match and negative Darwin compilation checks
 pin that exclusion. The protected record format, build match key and
-SOURCES_DIGEST remain R11/promotion work. Exact enable rows cover 24H232 and
-25G332. CI 45067680869 captured the real acquisition and non-last release rows
+SOURCES_DIGEST remain work for production promotion. Exact enable rows cover
+24H232 and 25G332. CI 45067680869 captured the real acquisition and non-last release rows
 on both builds. The non-last acknowledgement requires rc 0, empty stdout and
 the exact stderr remainder `disable request successful.
 N more pf enable reference(s) remaining, pf still enabled.\n`, allowing one
@@ -313,4 +313,5 @@ restore stops that group and requires a complete census with no remaining
 group members before restoring pf state and checking the preflight snapshot.
 Q-EEXIST stops on refutation (OD10). Q-X's enabled-pf stale-value
 experiment records recurrence and whether a re-issued holder was released as a
-measurement, without promoting an invalid-token rule. Q-FLUSH remains R7.
+measurement, without promoting an invalid-token rule. Q-FLUSH remains in the
+anchor contract campaign.

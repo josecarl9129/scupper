@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Run 7c mutants only in a clean, explicitly pinned disposable git worktree.
+"""Run engine mutants only in a clean, explicitly pinned disposable git checkout.
 
-Example (after the coordinator commits the reviewed implementation elsewhere):
+Example (after the baseline implementation is committed):
   python3 mutants_7c.py --root /disposable/tree --expected-head <40-hex-commit> --control
   python3 mutants_7c.py --root /disposable/tree --expected-head <40-hex-commit>
 
---validate-only performs byte validation alone and may inspect a dirty worktree.
+--validate-only performs byte validation alone and may inspect a dirty checkout.
 No mutation is executed by validation. Normal runs always run clean controls first.
 POSIX watchdog workers restore on controller SIGKILL/EOF; a durable recovery journal
 also restores after simultaneous worker/controller death on the next invocation.
@@ -615,7 +615,7 @@ def main():
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        raise ValueError('Another controller/watchdog owns this worktree') from None
+        raise ValueError('Another controller/watchdog owns this checkout') from None
     # Workers inherit the lock, retaining it through restoration after a killed
     # controller. Recheck after acquisition to close the concurrent-start race.
     guard(root, args.expected_head, inventory, journal)

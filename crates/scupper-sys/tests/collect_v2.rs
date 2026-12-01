@@ -1318,7 +1318,7 @@ fn client_reset_checkpoint_gates_the_real_check_driver_on_both_runners() {
         );
         // Explicitly control test deadlines so disk speed is not the assertion.
         let _confirmation = client_sessions::confirmation_testing::Control::new(&root.path);
-        // Round 9n: reset to a fresh zero baseline with an active obligation.
+        // Reset to a fresh zero baseline with an active obligation.
         // Check alone sees the confirming residue; no sampler runs after it.
         sys.sample.borrow_mut().rx += 32;
         client_sessions::checkpoint_recovered(

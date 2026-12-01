@@ -319,6 +319,15 @@ exit 1
                 self.assertEqual(hashlib.sha256((goldens / build / name).read_bytes()).hexdigest(), expected,
                                  f"{build}/{name} golden drift")
 
+    def test_historical_fact_provenance_names_evidence_archive(self):
+        facts = json.loads((REPO / "crates/scupper-mac/qualification/goldens/25G332/pass2-facts.json").read_text())
+        self.assertEqual(facts["provenance"],
+                         "25G332 pass-2 evidence archive art26; evidence filenames recorded per fact; historical observations")
+        self.assertEqual(facts["related_24H232_review"],
+                         "../24H232/measurement-review.json (UDP and rejection measurement pins)")
+        for fact in facts["facts"]:
+            self.assertTrue(fact["evidence"])
+
     def test_measurement_reviews_pin_udp_tcp_multiline_and_full_rejections(self):
         goldens = REPO / "crates/scupper-mac/qualification/goldens"
         for build in ["24H232", "25G332"]:
@@ -549,6 +558,34 @@ exit 1
         self.assertNotIn("qual_pf_rulesets(target)?", targets)
         self.assertIn("anchor restore census: {target}: {error}", targets)
         self.assertIn("continue;", targets)
+        restore_error = targets.split('"anchor restore census: {target}: {error}"', 1)[1].split("if skip_unmodifiable", 1)[0]
+        self.assertNotIn("continue;", restore_error)
+        cleanup = restore[restore.index("pub(super) fn cleanup_measurement("):restore.index("pub(super) fn sample_classes_absent(")]
+        cleanup_error = cleanup.split('"{path}: cleanup kernel census: {error}"', 1)[1].split("if skip_unmodifiable", 1)[0]
+        self.assertNotIn("continue;", cleanup_error)
+
+    def test_cleanup_classification_and_declaration_reach_native_cases(self):
+        source = (REPO / "crates/scupper-mac/src/qual/contracts.rs").read_text()
+        fixture = source[source.index("fn fixture<"):source.index("fn shared_anchor_authorized(")]
+        self.assertIn("if after != Ok(None)", fixture)
+        self.assertIn("contract_check::cleanup_contradicted(&removed, &after)", fixture)
+        worker = source[source.index("pub(super) fn worker("):source.index("struct Harness")]
+        self.assertIn("if path == ANCHOR && absence != Ok(None)", worker)
+        native = (REPO / "crates/scupper-mac/src/qual/native.rs").read_text()
+        restore = native[native.index("fn restore("):native.index("fn restore_checked(")]
+        self.assertIn('directory.join("inline-multiline-declared-restore-failure.json")', restore)
+        declaration = restore[restore.index("let declaration ="):restore.index("let has_pending =")]
+        self.assertIn("read_json::<Value>(&declaration)", declaration)
+        self.assertIn("violations.push", declaration)
+        self.assertIn("declared restore failure", declaration)
+
+    def test_arm_keeps_last_poll_status_outside_polling_loop(self):
+        native = (REPO / "crates/scupper-mac/src/qual/native.rs").read_text()
+        arm = native[native.index("let mut last_status = None;"):native.index("fn arm_diagnostics(")]
+        self.assertIn("last_status = Some(status)", arm)
+        self.assertEqual(arm.count("write_json("), 1)
+        self.assertLess(arm.index("if let Some(status) = last_status"), arm.index("write_json("))
+        self.assertIn('"deadman-arm-status.json"', arm)
 
     def test_anchor_campaign_orders_and_isolates_descendants(self):
         source = (REPO / "crates/scupper-mac/src/qual/contracts.rs").read_text()

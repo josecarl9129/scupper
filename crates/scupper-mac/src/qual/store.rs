@@ -82,7 +82,7 @@ fn setup_inner(out: &Path, case_end: u64) -> Result<Vec<PathBuf>> {
     let left = Duration::from_secs(case_end).saturating_sub(scupper_darwin::monotonic_raw());
     let end = Instant::now() + left.min(Duration::from_secs(120));
     let root = tree(out);
-    ensure(!root.exists(), "R5 fixture already exists")?;
+    ensure(!root.exists(), "Storage fixture already exists")?;
     append(out, &json!({"kind":"r5-tree", "path":root}))?;
     fs::DirBuilder::new().mode(0o700).create(&root)?;
     let mut roots = Vec::new();
@@ -1076,11 +1076,11 @@ pub(super) fn restore_tree(
 ) {
     for entry in entries.iter().filter(|e| e.kind == "r5-tree") {
         if Path::new(&entry.path) != tree(out) {
-            failures.push("invalid R5 tree intent".into());
+            failures.push("invalid storage tree intent".into());
             continue;
         }
         match fs::remove_dir_all(&entry.path) {
-            Ok(()) => actions.push("removed R5 files/images/mountpoints after detach".into()),
+            Ok(()) => actions.push("removed storage files/images/mountpoints after detach".into()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => failures.push(e.to_string()),
         }

@@ -8,7 +8,7 @@ Real per-build captures and reviewed normalization goldens must replace/extend
 these during V-05/V-20/V-21 qualification. No parser accepts arbitrary output by
 falling back to an enabled/default/empty protected configuration.
 
-Fix round 1 adds separate `main-nat.txt` (`-s nat`) and full-path recursive
+The fixture set includes separate `main-nat.txt` (`-s nat`) and full-path recursive
 `anchors.txt` (`pfctl -vv -s Anchors`) examples. Translation bypass cases use nat,
 rdr and binat output in that separate observation, including anchors after ours;
 they are not inserted into filter `-sr` fixtures. The recursive collector must
@@ -17,7 +17,7 @@ of nested, translation-only and unreachable anchors, and top-level `_`-hidden
 anchors on every build. `anchors-hidden.txt` is a separate synthetic example of
 the latter; incomplete recursion remains a verification failure.
 
-Fix round 2 removes the dummynet case from the `-s nat` tests. Dummynet is a
+The NAT fixture set excludes the dummynet case from the `-s nat` tests. Dummynet is a
 separate `pfctl -s dummynet` ruleset and is **not observed in 5a1**. Its coverage
 and reinjection behavior remain an open qualification precondition, including
 per-anchor reads; these filter/nat fixtures do not demonstrate its absence.

@@ -2140,14 +2140,14 @@ warning allow-list enforce this. Missing peers, expired-unconfirmed sessions,
 telemetry Unknown and every other Unknown cause retain ordinary reporting.
 There is no local session grace: the monitor's period plus grace after the last
 success bounds the continuous absence of success across restarts and repeated
-resets; brief recoveries to 0 can reset that timeout repeatedly. Persistent runtime
+resets; short recoveries to 0 can reset that timeout repeatedly. Persistent runtime
 history faults are paged only by timeout; on-host `client-session-history-alert`
 events remain. Ordinary heartbeat cadence/freshness gates apply to log pings as
 well. See §13.
 
 
 Recovery uses the netlink handshake timespec, including nanoseconds, and receive
-and transmit baselines from the current generation. Round 5's stronger receipt
+and transmit baselines from the current generation. The stronger receipt
 rule remains: a newer handshake and receive growth greater than one 92-byte
 response that is not a multiple of 92. A handshake timestamp and merely nonzero
 rx_bytes are insufficient; repeated gateway responses remain unconfirmed.
@@ -2760,7 +2760,7 @@ Covers "the gateway (or scupperd) is dead", which no on-host alert can.
   including durable-write failure, is paged only by this timeout, not immediately;
   the on-host `client-session-history-alert` event still fires. `ok_only` never
   pages immediately anyway. The timeout bounds the continuous absence of success,
-  so brief recoveries to 0 can reset it repeatedly. A real serving failure visible
+  so short recoveries to 0 can reset it repeatedly. A real serving failure visible
   only as stale handshakes remains exit 0 after reconstruction under the unchanged
   Protected-with-stale policy. Relative to 0.1.3, the reset exemption is narrower:
   reset combined with peer-missing, expired-unconfirmed, telemetry-unavailable or
@@ -5033,7 +5033,7 @@ same explanation. Public history is retained; rollback cannot recreate destroyed
 private keys.
 
 
-Control protocol compatibility (round 9b): the shared Mac CLI/droplet decoder
+Control protocol compatibility (shared decoder): the shared Mac CLI/droplet decoder
 rejects unknown fields. A current CLI accepts an older Connect reply without
 `report` (shown as an unavailable/null verdict), and the old string exit decodes
 as `Some(exit)`. An older CLI cannot accept the new Connect `report` or a null

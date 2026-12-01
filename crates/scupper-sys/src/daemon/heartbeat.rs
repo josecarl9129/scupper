@@ -1593,7 +1593,7 @@ mod tests {
             };
             recovered.warnings = vec![Warning::ClientHandshakesStale];
             // Known limitation: stale handshakes alone stay Protected after
-            // reconstruction. Even brief recovery sends success and resets the
+            // reconstruction. Even short recovery sends success and resets the
             // monitor's timeout; this cannot detect every serving failure.
             queue_report(&mut state, now, &recovered);
             let work = state.iteration(now, origin, true, Some(context(&cfg)));

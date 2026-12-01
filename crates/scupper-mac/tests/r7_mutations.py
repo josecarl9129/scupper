@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""R7 portable assertion mutants. Restores bytes even on timeout or failure."""
+"""Portable anchor contract assertion mutants. Restores bytes even on timeout or failure."""
 from pathlib import Path
 import hashlib
 import json

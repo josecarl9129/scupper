@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""R8 portable assertion mutants; importing the list never runs a campaign."""
+"""Portable recursive-descendant assertion mutants; importing the list never runs a campaign."""
 from pathlib import Path
 import hashlib
 import json

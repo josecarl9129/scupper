@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""R4 portable mutations: require a failing assertion, then restore exact bytes."""
+"""Portable tool mutations: require a failing assertion, then restore exact bytes."""
 from pathlib import Path
 import os
 import subprocess

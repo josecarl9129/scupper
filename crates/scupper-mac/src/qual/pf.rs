@@ -1,4 +1,4 @@
-//! R6 disposable pf campaign. A journaled launchd group contains every writer;
+//! Disposable pf reference campaign. A journaled launchd group contains every writer;
 //! its bootout precedes harness-only global disable during independent restore.
 use super::{
     CaseResult, Evidence, Result, Snapshot, TOOL_BUDGET, Verdict, environment_issue,
@@ -1252,14 +1252,14 @@ fn x(out: &Path, p: &mut NativePlatform, end: Instant, result: &mut CaseResult) 
             "old references survive disable/last release",
         )?;
         let invalid = raw(out, p, &["-X", &old.to_string()], end)?;
-        // R2 measured this response only while pf is disabled. Never promote it
+        // Capability probes measured this response only while pf is disabled. Never promote it
         // to an absence acknowledgement for a numeric release racing a reissued holder.
         ensure(
             invalid.exit_code == Some(1)
                 && invalid.stdout.is_empty()
                 && pftext::stderr(&live_build()?, invalid.stderr.as_bytes())
                     == b"pfctl: pf not enabled\n",
-            "disabled stale -X text differs from R2",
+            "disabled stale -X text differs from the capability probe evidence",
         )?;
         let new = acquire(p, end)?;
         let lines = refs(p, end)?;

@@ -639,7 +639,7 @@ mod worker_tests {
 /// Qualification selection; production has only the zero-sized default variant.
 #[derive(Clone, Copy, Debug, Default)]
 pub enum Override {
-    /// No qualified record reader exists yet (R11).
+    /// No qualified record reader exists yet.
     #[default]
     None,
     /// Per-instance disposable-runner assumptions.

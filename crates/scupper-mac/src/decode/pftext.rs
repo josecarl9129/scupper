@@ -1,6 +1,6 @@
 //! Exact pfctl text rows. Unknown builds, streams and suffixes fail closed.
-//! Enable rows are supplied by R2; CI 45067680869 captured acquisition and
-//! release rows on both builds (sole row: CI 45079241070). Production promotion remains R11.
+//! Enable rows come from the capability probes; CI 45067680869 captured acquisition and
+//! release rows on both builds (sole row: CI 45079241070). Production promotion remains pending.
 use super::pftoken::{Assumption, Assumptions};
 use crate::platform::{
     PfEnable, PfInfo, Release, SysError, ToolOutcome,

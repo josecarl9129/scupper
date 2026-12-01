@@ -388,7 +388,6 @@ pub(super) fn undo(
                                         failures.push(format!(
                                             "anchor restore census: {target}: {error}"
                                         ));
-                                        continue;
                                     }
                                 }
                             }
@@ -474,7 +473,7 @@ pub(super) fn undo(
                                 );
                             }
                             _ => failures.push(
-                                "R5 images not proven detached; fixture tree retained".into(),
+                                "Storage images not proven detached; fixture tree retained".into(),
                             ),
                         }
                     }
@@ -1000,7 +999,6 @@ pub(super) fn cleanup_measurement(out: &Path, root: &str) -> Result<()> {
             Ok(Some(_)) => (),
             Err(error) => {
                 failures.push(format!("{path}: cleanup kernel census: {error}"));
-                continue;
             }
         }
         if skip_unmodifiable(&mut io, path, &mut failures) {

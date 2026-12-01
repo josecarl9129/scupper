@@ -1,6 +1,6 @@
 {
   "build": "25G332",
-  "provenance": "User-supplied R7 pass-2 diagnosis (art26); not newly measured in this worktree",
+  "provenance": "25G332 pass-2 evidence archive art26; evidence filenames recorded per fact; historical observations",
   "descendants_reviewed": false,
   "states_v_reviewed": true,
   "states_vv_reviewed": false,
@@ -64,5 +64,5 @@
   "states_v_protocol_allowlist": [
     "udp"
   ],
-  "related_24H232_review": "../24H232/measurement-review.json (adopted R7 fix 6)"
+  "related_24H232_review": "../24H232/measurement-review.json (UDP and rejection measurement pins)"
 }

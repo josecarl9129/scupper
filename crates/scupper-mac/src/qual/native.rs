@@ -602,29 +602,41 @@ fn arm(options: &Options) -> Result<()> {
         );
     }
     let wait = Instant::now();
-    while wait.elapsed() < Duration::from_secs(10) {
-        if options.out.join("ack.json").exists() {
-            require_ack(&options.out)?;
-            return Ok(());
+    let mut last_status = None;
+    let armed = (|| -> Result<()> {
+        while wait.elapsed() < Duration::from_secs(10) {
+            if options.out.join("ack.json").exists() {
+                require_ack(&options.out)?;
+                return Ok(());
+            }
+            let status = invoke_before(
+                "/bin/launchctl",
+                &["print", &service],
+                wait + Duration::from_secs(10),
+            );
+            let exited = super::guard::job_exited(&status);
+            last_status = Some(status);
+            if exited {
+                arm_diagnostics(&options.out)?;
+                return Err("dead-man exited before acknowledgement; see deadman-failed-status.json and worker logs".into());
+            }
+            thread::sleep(Duration::from_millis(100));
         }
-        let status = invoke_before(
-            "/bin/launchctl",
-            &["print", &service],
-            wait + Duration::from_secs(10),
-        );
-        write_json(
-            &options.out,
-            &format!("{}.json", unique("deadman-arm-status")),
-            &status,
-        )?;
-        if super::guard::job_exited(&status) {
-            arm_diagnostics(&options.out)?;
-            return Err("dead-man exited before acknowledgement; see deadman-failed-status.json and worker logs".into());
-        }
-        thread::sleep(Duration::from_millis(100));
+        arm_diagnostics(&options.out)?;
+        Err("launchd dead-man did not acknowledge within 10 seconds; see worker logs and bootstrap evidence".into())
+    })();
+    if let Some(status) = last_status
+        && let Err(write_error) = write_json(&options.out, "deadman-arm-status.json", &status)
+    {
+        return match armed {
+            Ok(()) => Err(write_error),
+            Err(arm_error) => Err(format!(
+                "{arm_error}; failed to write deadman-arm-status.json: {write_error}"
+            )
+            .into()),
+        };
     }
-    arm_diagnostics(&options.out)?;
-    Err("launchd dead-man did not acknowledge within 10 seconds; see worker logs and bootstrap evidence".into())
+    armed
 }
 
 fn arm_diagnostics(out: &Path) -> Result<()> {
@@ -822,6 +834,19 @@ fn restore(out: &Path, deadline: Instant) -> Result<Restore> {
         .map(|(_, scope)| scope.as_path())
         .chain(std::iter::once(out))
     {
+        let declaration = directory.join("inline-multiline-declared-restore-failure.json");
+        if declaration.exists() {
+            match read_json::<Value>(&declaration) {
+                Ok(record) => violations.push(format!(
+                    "{}: declared restore failure: {record}",
+                    directory.display()
+                )),
+                Err(error) => violations.push(format!(
+                    "{}: declared restore failure evidence unreadable: {error}",
+                    directory.display()
+                )),
+            }
+        }
         match resources::journaled_keys(directory) {
             Ok(keys) => journaled_keys.extend(keys),
             Err(error) => violations.push(format!("key journal inventory: {error}")),
