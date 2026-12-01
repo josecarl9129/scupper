@@ -45,12 +45,14 @@ class ArtifactTests(unittest.TestCase):
     def test_descendant_cases_have_independent_manifest_budgets_and_json(self):
         manifest = json.loads((REPO / "crates/scupper-mac/qualification/manifest.json").read_text())
         cases = {case["id"]: case for case in manifest["cases"]}
-        for case in ["Q-DESC-CLASSES", "Q-DESC-COUNT", "Q-DESC-HIDDEN-D1", "Q-DESC-HIDDEN-D2"]:
+        for case in ["Q-DESC-CLASSES", "Q-DESC-HIDDEN-D1", "Q-DESC-HIDDEN-D2"]:
             self.assertEqual(cases[case]["budget_minutes"], 3)
             self.assertEqual(cases[case]["group"], "contracts")
             self.assertEqual(cases[case]["supported_assumptions"], [])
-        self.assertEqual(cases["Q-DESC-BOUNDS"]["budget_minutes"], 1)
+        self.assertEqual(cases["Q-DESC-BOUNDS"]["budget_minutes"], 2)
         self.assertEqual(cases["Q-DESC-BOUNDS"]["minimum_iterations"], 2)
+        self.assertEqual(cases["Q-DESC-COUNT"]["budget_minutes"], 4)
+        self.assertEqual(cases["Q-DESC-COUNT"]["group"], "contracts")
         self.assertEqual(cases["Q-DESC-COUNT"]["minimum_iterations"], 1)
         self.assertEqual(cases["Q-DESC-COUNT"]["supported_assumptions"], [])
         self.assertEqual(cases["Q-DESCENDANTS"]["budget_minutes"], 3)

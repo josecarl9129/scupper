@@ -566,11 +566,15 @@ fn phase_durations(start: Instant, reads: &[Value], cleanup_ms: u128) -> Value {
         "traversal":traversal_ms,"cleanup":cleanup_ms})
 }
 
-/// Full observation and cleanup reserves; Count runs in its own case.
+pub(super) const BOUNDS_CASE_SECONDS: u64 = 90;
+pub(super) const COUNT_CASE_SECONDS: u64 = 240;
+
+/// Full observation and cleanup reserves sized from pass-8 runner timings.
 pub(super) const fn bound_budget(boundary: Boundary) -> (u64, u64) {
     match boundary {
-        Boundary::Count => (90, 60),
-        Boundary::Depth | Boundary::Budget => (15, 10),
+        Boundary::Count => (150, 60),
+        Boundary::Depth => (30, 15),
+        Boundary::Budget => (15, 10),
     }
 }
 

@@ -311,9 +311,9 @@ Every pf case JSON includes elapsed_ms. Q-REFS resets on exit; incomplete
 injection writers defer reset to the journaled group restore.
 
 
-The `contracts` group runs on both runners, with a 29-minute run step,
-28-minute launchd worker budget, and 2100-second independent dead-man. Its
-47-minute job reserves setup and final restoration time. It runs Q-ANCHOR,
+The `contracts` group runs on both runners, with a 31-minute run step,
+30-minute launchd worker budget, and 2220-second independent dead-man. Its
+49-minute job reserves setup and final restoration time. It runs Q-ANCHOR,
 Q-CONTRACTS (core and anchor verdicts separately), Q-E2E, Q-FLUSH and then
 Q-DESCENDANTS, Q-DESC-CLASSES, Q-DESC-BOUNDS, Q-DESC-COUNT, Q-DESC-HIDDEN-D1
 and Q-DESC-HIDDEN-D2. All cases use the root-owned harness covered by complete
@@ -693,14 +693,16 @@ output. This grammar rejection counts as the depth proof. Other errors are
 inconclusive; reading absent at depth nine is a violation. Unit tests cover both
 the effective grammar bound and the isolated recursion guard.
 
-The class and Count cases have separate three-minute budgets. Depth and Budget
-share a one-minute case and retain their full 15 + 10 second reservations each.
-Count reserves 90 seconds for observation and 60 seconds for cleanup, about twice
-the observed 65-child cleanup cost in pass 7 (CI 46619422333). Although the observed
-Depth ~20 seconds + Count at most 150 seconds + Budget ~6 seconds totals about
-176 seconds, all three full reservations total 200 seconds and cannot fit the
-original 180-second case. The separate Count case avoids depending on earlier
-samples finishing below their allowances. Each complete reservation is checked
+The class case has a three-minute budget; Count has its own four-minute case.
+Depth and Budget share a 90-second case (two manifest minutes). Depth reserves
+30 seconds for observation and 15 for cleanup; Budget reserves 15 + 10 seconds.
+Their complete slots total 70 seconds. Count reserves 150 seconds for observation
+and 60 seconds for cleanup, a 210-second slot within its 240-second case. These
+allowances use pass 8 (CI 46633403878): Count setup took 22.7–24.6 seconds,
+last-accepted reads 34.8–36.7 seconds, first-rejected reads 30.7 seconds, and
+cleanup 35.5–35.8 seconds. Depth setup and reads took 5.4 + 5.0 + 4.7 seconds;
+Budget took about 5.7 seconds total. The larger observation reserves allow
+roughly twice those observed setup/read times. Each complete reservation is checked
 against the remaining case budget before naming, journaling or fixture setup;
 insufficient capacity skips that sample as inconclusive. The class campaign retains
 its 150-second observation window and separate 30-second cleanup reserve. These are bounded allowances;
@@ -745,10 +747,10 @@ D1 measures `<fx>/_pf`; D2 measures `<fx>/x/_pf` and retains an empty named
 child beneath `x`. Eighteen 15-second sample reserves cannot fit a single
 150-second observation window. Each depth has its own 150-second observation
 window and thirty-second final cleanup reserve (9 × 15 + 30 = 165 ≤ 180).
-The contracts cases total 27 minutes; one minute of completion margin gives
-the 28-minute worker and another minute gives the 29-minute run step. The job
-limit is 47 minutes (6 setup + 29 run + 10 restore + 1 export + 1 checks).
-Only contracts may arm the dead-man for 35 minutes; other groups retain the
+The contracts cases total 29 minutes; one minute of completion margin gives
+the 30-minute worker and another minute gives the 31-minute run step. The job
+limit is 49 minutes (6 setup + 31 run + 10 restore + 1 export + 1 checks).
+Only contracts may arm the dead-man for 37 minutes; other groups retain the
 30-minute maximum. Slow or incomplete native observations can still end
 Inconclusive; this split preserves the reserves without claiming runner timing.
 Both cases attempt optimizer-none direct loads of filter, table, NAT and dummynet

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 pub(super) const MAX_ARM_SECONDS: u64 = 30 * 60;
 pub(super) fn max_arm_seconds(group: &str) -> u64 {
     match group {
-        "contracts" => 35 * 60,
+        "contracts" => 37 * 60,
         _ => MAX_ARM_SECONDS,
     }
 }

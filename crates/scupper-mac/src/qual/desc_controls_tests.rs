@@ -712,44 +712,65 @@ fn depth_proof_requires_exact_raw_failure_and_absence_remains_a_violation() {
 #[test]
 fn bound_sample_reservations_fit_case_and_count_has_its_own_budget() {
     let budgets = [Boundary::Depth, Boundary::Count, Boundary::Budget].map(bound_budget);
-    assert_eq!(budgets, [(15, 10), (90, 60), (15, 10)]);
+    assert_eq!(budgets, [(30, 15), (150, 60), (15, 10)]);
     assert_eq!(
         budgets
             .iter()
             .map(|(observe, cleanup)| observe + cleanup)
             .sum::<u64>(),
-        200
+        280
     );
-    assert!(budgets[1].0 + budgets[1].1 <= 180);
-    assert!(budgets[0].0 + budgets[0].1 + budgets[2].0 + budgets[2].1 <= 60);
+    assert_eq!(COUNT_CASE_SECONDS, 240);
+    assert_eq!(BOUNDS_CASE_SECONDS, 90);
+    assert!(budgets[1].0 + budgets[1].1 <= COUNT_CASE_SECONDS);
+    assert!(budgets[0].0 + budgets[0].1 + budgets[2].0 + budgets[2].1 <= BOUNDS_CASE_SECONDS);
+    let manifest = super::super::Manifest::bundled().unwrap();
+    for (id, seconds) in [
+        ("Q-DESC-BOUNDS", BOUNDS_CASE_SECONDS),
+        ("Q-DESC-COUNT", COUNT_CASE_SECONDS),
+    ] {
+        let case = manifest.cases.iter().find(|case| case.id == id).unwrap();
+        assert_eq!(u64::from(case.budget_minutes), seconds.div_ceil(60));
+    }
 }
 
 #[test]
-fn count_reservation_skips_before_any_setup_unless_the_whole_slot_fits() {
-    for remaining in [
-        Duration::ZERO,
-        Duration::from_secs(149),
-        Duration::from_secs(150) - Duration::from_nanos(1),
+fn bound_reservation_skips_before_any_setup_unless_the_whole_slot_fits() {
+    for (boundary, seconds, case_seconds) in [
+        (Boundary::Depth, 45, BOUNDS_CASE_SECONDS),
+        (Boundary::Count, 210, COUNT_CASE_SECONDS),
+        (Boundary::Budget, 25, BOUNDS_CASE_SECONDS),
     ] {
-        let mut io = Fake::default();
-        let row = reserve_bound_sample(remaining, Boundary::Count, || {
-            bound_sample(&mut io, "sq80000/a0", Boundary::Count)
-        })
-        .unwrap_err();
-        assert_eq!(row["name"], "Count");
-        assert_eq!(row["skipped"], true);
-        assert_eq!(verdict(&[row]), Verdict::Inconclusive);
-        assert_eq!(io.events, Vec::<String>::new());
-        assert!(io.journaled.is_empty());
-        assert!(io.nodes.is_empty());
-    }
-    for seconds in [150, 180] {
-        let mut io = Fake::default();
-        let row = reserve_bound_sample(Duration::from_secs(seconds), Boundary::Count, || {
-            bound_sample(&mut io, "sq80000/a0", Boundary::Count)
-        })
-        .unwrap();
-        assert_eq!(verdict(&[row]), Verdict::AssumptionHolds);
-        assert_ne!(io.events, Vec::<String>::new());
+        let slot = Duration::from_secs(seconds);
+        for remaining in [
+            Duration::ZERO,
+            slot.checked_sub(Duration::from_secs(1)).unwrap(),
+            slot.checked_sub(Duration::from_nanos(1)).unwrap(),
+        ] {
+            let mut io = Fake::default();
+            let row = reserve_bound_sample(remaining, boundary, || {
+                bound_sample(&mut io, "sq80000/a0", boundary)
+            })
+            .unwrap_err();
+            assert_eq!(row["name"], format!("{boundary:?}"));
+            assert_eq!(row["skipped"], true);
+            assert_eq!(verdict(&[row]), Verdict::Inconclusive);
+            assert_eq!(io.events, Vec::<String>::new());
+            assert!(io.journaled.is_empty());
+            assert!(io.nodes.is_empty());
+        }
+        for remaining in [
+            slot,
+            slot + Duration::from_nanos(1),
+            Duration::from_secs(case_seconds),
+        ] {
+            let mut io = Fake::default();
+            let row = reserve_bound_sample(remaining, boundary, || {
+                bound_sample(&mut io, "sq80000/a0", boundary)
+            })
+            .unwrap();
+            assert_eq!(verdict(&[row]), Verdict::AssumptionHolds);
+            assert_ne!(io.events, Vec::<String>::new());
+        }
     }
 }

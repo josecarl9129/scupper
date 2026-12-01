@@ -224,14 +224,14 @@
       "id": "Q-DESC-BOUNDS",
       "group": "contracts",
       "minimum_iterations": 2,
-      "budget_minutes": 1,
+      "budget_minutes": 2,
       "supported_assumptions": []
     },
     {
       "id": "Q-DESC-COUNT",
       "group": "contracts",
       "minimum_iterations": 1,
-      "budget_minutes": 3,
+      "budget_minutes": 4,
       "supported_assumptions": []
     },
     {
@@ -266,7 +266,7 @@
       "overhead_minutes": 20
     },
     "contracts": {
-      "cell_budget_minutes": 47,
+      "cell_budget_minutes": 49,
       "overhead_minutes": 12
     }
   }

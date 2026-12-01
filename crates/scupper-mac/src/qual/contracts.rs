@@ -186,7 +186,11 @@ fn case(out: &Path, id: &str, f: impl FnOnce(&mut CaseResult) -> Result<()>) -> 
         evidence: vec![],
     };
     let start = Instant::now();
-    let case_seconds = if id == "Q-DESC-BOUNDS" { 60 } else { 180 };
+    let case_seconds = match id {
+        "Q-DESC-BOUNDS" => super::super::desc_controls::BOUNDS_CASE_SECONDS,
+        "Q-DESC-COUNT" => super::super::desc_controls::COUNT_CASE_SECONDS,
+        _ => 180,
+    };
     if matches!(
         id,
         "Q-ANCHOR"

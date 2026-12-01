@@ -480,11 +480,11 @@ mod tests {
             "matrix.group == 'contracts' && {} ||",
             budget.cell_budget_minutes
         )));
-        assert_eq!(run, 29 * 60);
-        assert_eq!(cases, 27 * 60);
+        assert_eq!(run, 31 * 60);
+        assert_eq!(cases, 29 * 60);
         for (id, minutes, iterations) in [
-            ("Q-DESC-BOUNDS", 1, 2),
-            ("Q-DESC-COUNT", 3, 1),
+            ("Q-DESC-BOUNDS", 2, 2),
+            ("Q-DESC-COUNT", 4, 1),
             ("Q-DESC-HIDDEN-D1", 3, 9),
             ("Q-DESC-HIDDEN-D2", 3, 9),
         ] {
@@ -519,9 +519,9 @@ mod tests {
             u64::from(budget.cell_budget_minutes) * 60
         );
         assert!(restore * 60 > 2 * MAX_FINAL_RESTORE_SECONDS);
-        assert!(include_str!("tool.rs").contains("\"contracts\" => 28 * 60"));
+        assert!(include_str!("tool.rs").contains("\"contracts\" => 30 * 60"));
         assert!(
-            cases + 60 <= 28 * 60,
+            cases + 60 <= 30 * 60,
             "case budgets and worker completion margin"
         );
         assert!(after > run + MAX_FINAL_RESTORE_SECONDS + 60);

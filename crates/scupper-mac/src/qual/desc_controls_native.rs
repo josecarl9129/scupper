@@ -401,7 +401,7 @@ pub(super) fn bounds(out: &Path, result: &mut CaseResult) -> Result<()> {
         result,
         &[controls::Boundary::Depth, controls::Boundary::Budget],
         "bounds",
-        60,
+        controls::BOUNDS_CASE_SECONDS,
     )
     .map_err(|error| {
         if result.verdict == super::super::Verdict::ContractViolation {
@@ -413,7 +413,14 @@ pub(super) fn bounds(out: &Path, result: &mut CaseResult) -> Result<()> {
 }
 
 pub(super) fn count(out: &Path, result: &mut CaseResult) -> Result<()> {
-    campaign(out, result, &[controls::Boundary::Count], "count", 180).map_err(|error| {
+    campaign(
+        out,
+        result,
+        &[controls::Boundary::Count],
+        "count",
+        controls::COUNT_CASE_SECONDS,
+    )
+    .map_err(|error| {
         if result.verdict == super::super::Verdict::ContractViolation {
             error
         } else {
