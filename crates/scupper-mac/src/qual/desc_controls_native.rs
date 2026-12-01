@@ -9,6 +9,7 @@ use crate::{decode::pftext, platform::SysError};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
+    fmt::Write as _,
     fs,
     io::Write,
     os::unix::fs::OpenOptionsExt,
@@ -22,6 +23,7 @@ struct Session<'a> {
     deadline: Instant,
     adapter_reads: Vec<Value>,
     cleanup_seconds: u64,
+    cleanup_deadline: Option<Instant>,
 }
 fn append(out: &Path, kind: &str, path: &str) -> Result<()> {
     let mut file = fs::OpenOptions::new()
@@ -103,7 +105,8 @@ impl Io for Session<'_> {
         cleanup(
             self.out,
             root,
-            Instant::now() + Duration::from_secs(self.cleanup_seconds),
+            self.cleanup_deadline
+                .unwrap_or_else(|| Instant::now() + Duration::from_secs(self.cleanup_seconds)),
         )
         .map_err(|e| e.to_string())
     }
@@ -142,13 +145,24 @@ pub(super) fn configuration_absent(
     root: &str,
     deadline: Instant,
 ) -> Result<Vec<String>> {
-    let known = census(root)?;
+    let census_before = census(root)?;
+    let mut known = census_before.clone();
+    // Explicit targets remain required even if the kernel inventory omits _pf.
+    known.extend(
+        resources::entries(out)?
+            .into_iter()
+            .filter(|entry| entry.kind == "r8-target" && belongs(root, &entry.path))
+            .map(|entry| entry.path),
+    );
+    known.sort();
+    known.dedup();
     let session = Session {
         out,
         root: root.into(),
         deadline,
         adapter_reads: vec![],
         cleanup_seconds: 30,
+        cleanup_deadline: None,
     };
     for path in &known {
         controls::empty_rows(
@@ -159,7 +173,7 @@ pub(super) fn configuration_absent(
         )?;
     }
     // Enumeration is not a snapshot. A repeated census only mitigates mutation.
-    if census(root)? != known {
+    if census(root)? != census_before {
         return Err("control cleanup census changed".into());
     }
     Ok(known)
@@ -182,6 +196,7 @@ pub(super) fn cleanup(out: &Path, root: &str, deadline: Instant) -> Result<Value
         deadline,
         adapter_reads: vec![],
         cleanup_seconds: 30,
+        cleanup_deadline: None,
     };
     let journaled = resources::entries(out)?
         .into_iter()
@@ -307,6 +322,7 @@ fn campaign(
             deadline,
             adapter_reads: vec![],
             cleanup_seconds,
+            cleanup_deadline: None,
         };
         let mut fresh_calls = Vec::new();
         let mut row = match fresh(&session, &mut fresh_calls) {
@@ -418,6 +434,7 @@ pub(super) fn namespace_absent(
         deadline,
         adapter_reads: vec![],
         cleanup_seconds: 30,
+        cleanup_deadline: None,
     };
     let names = scupper_darwin::qual_pf_rulesets_with_cap(parent, 256)?.unwrap_or_default();
     let known = roots
@@ -438,4 +455,125 @@ pub(super) fn namespace_absent(
         &known,
     )
     .map_err(Into::into)
+}
+
+impl super::super::desc_hidden::Io for Session<'_> {
+    fn build(&self) -> std::result::Result<pftext::Build, SysError> {
+        pftext::Build::system()
+    }
+    fn enumerate(&mut self, path: &str) -> std::result::Result<Option<Vec<String>>, String> {
+        let result =
+            scupper_darwin::qual_pf_rulesets_with_cap(path, 256).map_err(|error| error.to_string());
+        write_json(
+            self.out,
+            &format!("{}.json", unique("desc-hidden-kernel")),
+            &json!({"path":path,"cap":256,"result":result}),
+        )
+        .map_err(|error| error.to_string())?;
+        result
+    }
+}
+
+/// Each route owns a fresh journaled fixture; the last thirty seconds are
+/// reserved for cleanup, including recovery after the observation deadline.
+#[allow(clippy::too_many_lines)] // Keep the common case deadline and retained partial evidence together.
+fn hidden(out: &Path, result: &mut CaseResult, depth: usize) -> Result<()> {
+    use super::super::desc_hidden;
+    if out.join("desc-hidden-cleanup-failure.json").exists() {
+        result.detail = "environment failure before fixture mutation: prior hidden cleanup failed; Q-RESTORE must recover the retained subtree".into();
+        return Ok(());
+    }
+    let artifact = format!("desc-hidden-d{depth}.json");
+    let start = Instant::now();
+    let deadline = start
+        + Duration::from_secs(desc_hidden::OBSERVATION_SECONDS + desc_hidden::CLEANUP_SECONDS);
+    let observation_deadline = start + Duration::from_secs(desc_hidden::OBSERVATION_SECONDS);
+    let mut names = FixtureNames::new();
+    let mut rows = Vec::new();
+    write_json(out, &artifact, &rows).map_err(|error| {
+        super::environment_issue(format!(
+            "environment failure before fixture mutation: {error}"
+        ))
+    })?;
+    desc_hidden::campaign(&[depth], |depth, route| -> Result<Option<Value>> {
+        if observation_deadline.saturating_duration_since(Instant::now())
+            < Duration::from_secs(desc_hidden::SAMPLE_RESERVE_SECONDS)
+        {
+            return Ok(None);
+        }
+        let root = controls::fixture_root(&mut names)?;
+        let mut session = Session {
+            out,
+            root: root.clone(),
+            deadline: observation_deadline,
+            adapter_reads: vec![],
+            cleanup_seconds: desc_hidden::CLEANUP_SECONDS,
+            cleanup_deadline: Some(deadline),
+        };
+        let mut fresh_calls = Vec::new();
+        let sample_start = Instant::now();
+        let mut row = match fresh(&session, &mut fresh_calls) {
+            Ok(()) => desc_hidden::sample(&mut session, &root, depth, route),
+            Err(error) => {
+                json!({"root":root,"depth":depth,"route":route.name,"class":route.class,
+                    "calls":[],"findings":[[false,format!("hidden fixture freshness: {error}")]]})
+            }
+        };
+        row["fresh_calls"] = json!(fresh_calls);
+        row["duration_ms"] = json!(sample_start.elapsed().as_millis());
+        rows.push(row.clone());
+        result.iterations += 1;
+        result.verdict = desc_hidden::verdict(&rows);
+        // A failed cleanup must retain its namespace for independent restore.
+        if row["cleanup"].get("Err").is_some() {
+            write_json(out, "desc-hidden-cleanup-failure.json", &row)?;
+        }
+        // Retain aggregate evidence even if a later capture or artifact write fails.
+        write_json(out, &artifact, &rows)?;
+        write_json(
+            out,
+            &format!("desc-hidden-d{depth}-{:02}.json", rows.len()),
+            &row,
+        )?;
+        Ok(Some(row))
+    })
+    .map_err(|error| {
+        if result.verdict == super::super::Verdict::ContractViolation {
+            error
+        } else {
+            super::environment_issue(error)
+        }
+    })?;
+    result.verdict = desc_hidden::verdict(&rows);
+    if (rows.len() != desc_hidden::routes().len() || Instant::now() >= deadline)
+        && result.verdict != super::super::Verdict::ContractViolation
+    {
+        result.verdict = super::super::Verdict::Inconclusive;
+    }
+    result.detail = format!(
+        "{} hidden child route samples; raw missing rows, parent inventories, direct classes and both read modes retained; descendant review flags unchanged",
+        rows.len()
+    );
+    let findings = rows
+        .iter()
+        .flat_map(|row| row["findings"].as_array().into_iter().flatten())
+        .filter(|finding| finding[0] == true)
+        .collect::<Vec<_>>();
+    if !findings.is_empty() {
+        write!(result.detail, "; findings={findings:?}")?;
+    }
+    write_json(out, &artifact, &rows).map_err(|error| {
+        if result.verdict == super::super::Verdict::ContractViolation {
+            error
+        } else {
+            super::environment_issue(error)
+        }
+    })
+}
+
+pub(super) fn hidden_d1(out: &Path, result: &mut CaseResult) -> Result<()> {
+    hidden(out, result, 1)
+}
+pub(super) fn hidden_d2(out: &Path, result: &mut CaseResult) -> Result<()> {
+    hidden(out, result, 2)
 }

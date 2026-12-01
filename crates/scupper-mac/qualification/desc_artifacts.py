@@ -118,3 +118,126 @@ def validate_desc_rows(rows, bounds=False, holds=False, count=False):
                                <= first_read.get("started_unix_ms", -1)
                            for call in row["calls"]):
                     raise ValueError("descendant table lacks preceding address cardinality")
+
+
+HIDDEN_ROUTES = [
+    ('direct-load', 'filter'), ('inline-anchor', 'filter'),
+    ('direct-load', 'table'), ('inline-anchor', 'table'),
+    ('direct-load', 'nat'), ('inline-anchor', 'nat'),
+    ('inline-nat-anchor', 'nat'), ('direct-load', 'dummynet'), ('table-add', 'table'),
+]
+PREAMBLE = 'No ALTQ support in kernel\nALTQ related functions disabled\n'
+
+
+def hidden_raw(call, complete=False):
+    if (not isinstance(call, dict)
+        or any(key not in call for key in ['command', 'exit_code', 'stdout', 'stderr', 'timed_out', 'truncated', 'stdin'])
+        or not isinstance(call['command'], list)
+        or not all(isinstance(call[key], str) for key in ['stdout', 'stderr'])):
+        raise ValueError('invalid hidden raw call')
+    if complete and (not isinstance(call['exit_code'], int) or call['timed_out'] is not False or call['truncated'] is not False):
+        raise ValueError('hidden raw call incomplete')
+
+
+def hidden_direct(rows, path, complete):
+    commands = [['/sbin/pfctl', '-a', path, flag] for flag in ['-sr', '-sn', '-sT', '-sA', '-sd']]
+    commands.append(['/sbin/pfctl', '-a', path, '-t', 'q', '-T', 'show'])
+    if not isinstance(rows, list) or len(rows) != 6:
+        raise ValueError('hidden direct class set incomplete')
+    for call, command in zip(rows, commands):
+        hidden_raw(call, complete)
+        if call['command'] != command:
+            raise ValueError('hidden direct path or class mismatch')
+
+
+def hidden_population(rows):
+    return [kind for index, kind in [(0, 'filter'), (1, 'nat'), (2, 'table'),
+                                    (4, 'dummynet'), (5, 'table-addresses'), (3, 'children')]
+            if call_complete(rows[index]) and rows[index]['stderr'] == PREAMBLE and rows[index]['stdout'].strip()]
+
+
+def validate_hidden_rows(rows, verdict, depth=None):
+    holds = verdict == 'assumption_holds'
+    if not isinstance(rows, list) or (not rows and verdict != 'inconclusive'):
+        raise ValueError('missing hidden child measurements')
+    keys = [(row.get('depth'), row.get('route'), row.get('class')) for row in rows]
+    depths = [depth] if depth is not None else [1, 2]
+    expected = [(level, route, kind) for level in depths for route, kind in HIDDEN_ROUTES]
+    if len(keys) != len(set(keys)) or any(key not in expected for key in keys) or (holds and keys != expected):
+        raise ValueError('hidden route matrix incomplete or duplicate')
+    supported_violation = False
+    for row in rows:
+        if not isinstance(row.get('findings'), list):
+            raise ValueError('missing hidden findings')
+        if any(finding[0] is True for finding in row['findings']) and verdict != 'contract_violation':
+            raise ValueError('hidden violation finding requires contract_violation verdict')
+        root = row.get('root', '')
+        if not re.fullmatch(r'sq8[a-z0-9]{4}/a[0-9a-f]+', root):
+            raise ValueError('invalid hidden fixture root')
+        path = root + ('/x' if row['depth'] == 2 else '') + '/_pf'
+        if row.get('fixture_path', path) != path:
+            raise ValueError('invalid hidden fixture path')
+        for call in row.get('fresh_calls', []) + row.get('calls', []):
+            hidden_raw(call, holds)
+        if not holds and row.get('attempt') in [None, {}] and not row.get('observations'):
+            continue  # Freshness/setup failures still retain their partial calls.
+        attempt = row.get('attempt')
+        hidden_raw(attempt, holds)
+        parent = path.rsplit('/', 1)[0]
+        inline = row['route'].startswith('inline-')
+        command = (['/sbin/pfctl', '-a', path, '-t', 'q', '-T', 'add', '192.0.2.9']
+                   if row['route'] == 'table-add' else
+                   ['/sbin/pfctl', '-o', 'none', '-a', parent if inline else path, '-f', '-'])
+        if attempt['command'] != command or attempt not in row['calls']:
+            raise ValueError('hidden attempt route or raw capture mismatch')
+        if row['route'] != 'table-add' and not isinstance(attempt['stdin'], str):
+            raise ValueError('hidden load source missing')
+        if holds and attempt['exit_code'] == 0:
+            raise ValueError('hidden route was not refused')
+        missing = row.get('missing')
+        if holds or missing:
+            if (missing.get('path') != path or missing.get('parent') != parent
+                or missing.get('target_kernel', 'missing') is not None
+                or not isinstance(missing.get('parent_kernel'), list)):
+                raise ValueError('missing hidden baseline not established')
+            hidden_direct(missing.get('direct'), path, holds)
+        observations = row.get('observations', [])
+        if holds and (not observations or row['findings'] or row.get('cleanup', {}).get('Ok', {}).get('configuration_absent') is not True):
+            raise ValueError('hidden refusal lacks observations or verified cleanup')
+        for observation in observations:
+            direct = observation.get('direct')
+            hidden_direct(direct, path, holds)
+            classes = hidden_population(direct)
+            if observation.get('populated_classes') != classes or (holds and classes):
+                raise ValueError('hidden population evidence mismatch')
+            for field, suffix in [('parent_text', []), ('parent_verbose', ['-v'])]:
+                call = observation[field]
+                hidden_raw(call, holds)
+                if call['command'] != ['/sbin/pfctl', '-a', parent, '-sA'] + suffix:
+                    raise ValueError('hidden parent inventory mismatch')
+                if holds and not call_complete(call):
+                    raise ValueError('hidden parent inventory incomplete')
+            kernel = observation.get('kernel_parent', {})
+            if kernel.get('path') != parent or kernel.get('cap') != 256 or (holds and not isinstance(kernel.get('result', {}).get('Ok'), list)):
+                raise ValueError('hidden parent kernel census incomplete')
+            for mode, recursive in [('production', False), ('measurement_recursive', True)]:
+                read = observation[mode]
+                if read.get('root') != root or read.get('recursive') is not recursive or (holds and read.get('descendants_reviewed') is not False) or not read.get('calls'):
+                    raise ValueError('hidden read mode or trace missing')
+                for call in read['calls']:
+                    hidden_raw(call, holds)
+                if holds and read.get('adapter_result') not in ['Ok(None)', FOREIGN]:
+                    raise ValueError('hidden read incomplete')
+            absent_modes = [mode for mode in ['production', 'measurement_recursive']
+                            if observation[mode]['adapter_result'] == 'Ok(None)']
+            if classes and absent_modes:
+                supported_violation = True
+                if not any(finding[0] is True and path in finding[1]
+                           and row['route'] in finding[1] and row['class'] in finding[1]
+                           and all(mode in finding[1] for mode in absent_modes)
+                           for finding in row['findings']):
+                    raise ValueError('hidden absence finding lacks path, class or route')
+    if supported_violation and verdict != 'contract_violation':
+        raise ValueError('hidden populated content reported absent requires contract_violation verdict')
+    if verdict == 'contract_violation' and not supported_violation:
+        raise ValueError('hidden violation lacks populated content reported absent')

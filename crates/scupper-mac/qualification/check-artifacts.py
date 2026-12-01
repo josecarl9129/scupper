@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import sys
 
-from desc_artifacts import validate_desc_rows
+from desc_artifacts import validate_desc_rows, validate_hidden_rows
 
 root = Path(sys.argv[1])
 
@@ -199,6 +199,27 @@ else:
                                        holds=verdict == "assumption_holds", count=case == "Q-DESC-COUNT")
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
                 identity_errors.append(f"{case}: invalid descendant evidence: {error}")
+
+    for case, artifact, depth in [("Q-DESC-HIDDEN", "desc-hidden.json", None),
+                                  ("Q-DESC-HIDDEN-D1", "desc-hidden-d1.json", 1),
+                                  ("Q-DESC-HIDDEN-D2", "desc-hidden-d2.json", 2)]:
+        hidden_case = root / f"{case}.json"
+        if hidden_case.exists():
+            try:
+                record = json.loads(hidden_case.read_text())
+                verdict = record["verdict"]
+                evidence = root / artifact
+                # This exception is emitted before the case can create any fixture.
+                prefix = "environment failure before fixture mutation: "
+                pre_mutation_failure = (
+                    verdict == "inconclusive" and record.get("iterations") == 0
+                    and record.get("evidence") == []
+                    and isinstance(record.get("detail"), str)
+                    and record["detail"].startswith(prefix) and record["detail"][len(prefix):].strip())
+                if evidence.exists() or not pre_mutation_failure:
+                    validate_hidden_rows(json.loads(evidence.read_text()), verdict, depth=depth)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
+                identity_errors.append(f"{case}: invalid hidden evidence: {error}")
 
     if identity_errors:
         # Always-upload must never publish a stale verdict as valid evidence.

@@ -858,3 +858,33 @@ fn owned_two_component_depth_is_limited_by_inventory_grammar() {
         Err(SysError::Unknown)
     );
 }
+
+/// Current gap measured by Q-DESC-HIDDEN: text inventory omits reserved _pf
+/// even when a direct read would return populated filter content.
+#[test]
+fn hidden_pf_child_is_not_seen_by_text_inventory() {
+    for recursive in [false, true] {
+        for depth in [1, 2] {
+            let mut io = tree(recursive, depth - 1);
+            let parent = if depth == 1 {
+                path().as_str().to_owned()
+            } else {
+                format!("{}/child", path().as_str())
+            };
+            let hidden = format!("{parent}/_pf");
+            // Deliberately omit _pf from the simulated -sA output.
+            io.nodes.entry(hidden.clone()).or_default().0 = "block all\n".into();
+            let expected = if depth == 2 && !recursive {
+                Err(SysError::Failed("foreign content in owned anchor"))
+            } else {
+                Ok(None)
+            };
+            assert_eq!(read(&mut io, &path()), expected);
+            assert!(!io.calls.iter().any(|args| args.get(1) == Some(&hidden)));
+            assert_eq!(
+                io.call(Operation::Filter, &["-a", &hidden, "-sr"], &[]),
+                text("block all\n")
+            );
+        }
+    }
+}

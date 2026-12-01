@@ -291,7 +291,7 @@ mod tests {
             overrides,
             [
                 r#"if [ "${{ matrix.group }}" = pf ]; then after=1800; fi"#,
-                r#"if [ "${{ matrix.group }}" = contracts ]; then after=1740; fi"#
+                r#"if [ "${{ matrix.group }}" = contracts ]; then after=2100; fi"#
             ]
         );
         assert_eq!(deadlines[0], 18 * 60);
@@ -328,7 +328,8 @@ mod tests {
             .next()
             .ok_or("run minutes missing")?
             .parse()?;
-        assert_eq!(after, super::super::guard::MAX_ARM_SECONDS);
+        assert_eq!(after, 30 * 60);
+        assert!(after <= super::super::guard::MAX_ARM_SECONDS);
         assert!(after > case_seconds + super::super::model::MAX_FINAL_RESTORE_SECONDS + 60);
         assert!(after > run_minutes * 60 + super::super::model::MAX_FINAL_RESTORE_SECONDS + 60);
         let budget = &manifest.group_budgets["pf"];

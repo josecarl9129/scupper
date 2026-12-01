@@ -657,6 +657,26 @@ pub(super) fn cleanup_paths(
     cleanup_paths_mode(io, build, root, paths, false)
 }
 
+/// Replace the exact reserved name through its parent. Retain every refused
+/// attempt; the final direct class reads decide whether content was removed.
+fn cleanup_hidden(io: &mut impl Io, calls: &mut Vec<Evidence>, parent: &str, path: &str) {
+    for source in [
+        "anchor \"_pf\" {\n}\n",
+        "nat-anchor \"_pf\" {\n}\n",
+        "dummynet-anchor \"_pf\" {\n}\n",
+    ] {
+        let _ = load(io, calls, parent, source);
+    }
+    // Table commands have a separate creation/removal route.
+    let _ = command(
+        io,
+        calls,
+        path,
+        &["-a", path, "-t", "q", "-T", "kill"],
+        None,
+    );
+}
+
 fn cleanup_paths_mode(
     io: &mut impl Io,
     build: &crate::decode::pftext::Build,
@@ -681,7 +701,9 @@ fn cleanup_paths_mode(
             continue;
         }
         changed = true;
-        if let Some((parent, _)) = path.split_once("/_") {
+        if let Some(parent) = path.strip_suffix("/_pf") {
+            cleanup_hidden(io, &mut calls, parent, path);
+        } else if let Some((parent, _)) = path.split_once("/_") {
             for source in anonymous_cleanup_sources() {
                 if let Err(error) = load(io, &mut calls, parent, source) {
                     failures.push(error);

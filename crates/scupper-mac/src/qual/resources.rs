@@ -295,6 +295,20 @@ pub(super) fn undo(
     }
     let mut actions = Vec::new();
     let mut failures = Vec::new();
+    if out.join("desc-hidden-cleanup-failure.json").exists() {
+        // A damaged failure record must not prevent the independent retry.
+        failures.push(
+            match super::read_json::<Value>(&out.join("desc-hidden-cleanup-failure.json")) {
+                Ok(row) => format!(
+                    "hidden case cleanup failed before Q-RESTORE: {}: {}",
+                    row["fixture_path"], row["cleanup"]
+                ),
+                Err(error) => {
+                    format!("hidden cleanup failure record unreadable before Q-RESTORE: {error}")
+                }
+            },
+        );
+    }
     // Validate the protected native journal before the portable boundary reads it.
     entries(out)?;
     let step_failures = super::super::resources::undo(

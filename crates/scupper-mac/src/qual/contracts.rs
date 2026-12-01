@@ -189,7 +189,13 @@ fn case(out: &Path, id: &str, f: impl FnOnce(&mut CaseResult) -> Result<()>) -> 
     let case_seconds = if id == "Q-DESC-BOUNDS" { 60 } else { 180 };
     if matches!(
         id,
-        "Q-ANCHOR" | "Q-DESCENDANTS" | "Q-DESC-CLASSES" | "Q-DESC-BOUNDS" | "Q-DESC-COUNT"
+        "Q-ANCHOR"
+            | "Q-DESCENDANTS"
+            | "Q-DESC-CLASSES"
+            | "Q-DESC-BOUNDS"
+            | "Q-DESC-COUNT"
+            | "Q-DESC-HIDDEN-D1"
+            | "Q-DESC-HIDDEN-D2"
     ) {
         CASE_END.with(|limit| limit.set(Some(start + Duration::from_secs(case_seconds))));
     }
@@ -219,7 +225,13 @@ fn case(out: &Path, id: &str, f: impl FnOnce(&mut CaseResult) -> Result<()>) -> 
     }
     if matches!(
         id,
-        "Q-ANCHOR" | "Q-DESCENDANTS" | "Q-DESC-CLASSES" | "Q-DESC-BOUNDS" | "Q-DESC-COUNT"
+        "Q-ANCHOR"
+            | "Q-DESCENDANTS"
+            | "Q-DESC-CLASSES"
+            | "Q-DESC-BOUNDS"
+            | "Q-DESC-COUNT"
+            | "Q-DESC-HIDDEN-D1"
+            | "Q-DESC-HIDDEN-D2"
     ) {
         CASE_END.with(|limit| limit.set(None));
         if start.elapsed() >= Duration::from_secs(case_seconds)
@@ -286,6 +298,8 @@ pub(super) fn worker(out: &Path) -> Result<()> {
         ("Q-DESC-CLASSES", super::desc_controls::classes),
         ("Q-DESC-BOUNDS", super::desc_controls::bounds),
         ("Q-DESC-COUNT", super::desc_controls::count),
+        ("Q-DESC-HIDDEN-D1", super::desc_controls::hidden_d1),
+        ("Q-DESC-HIDDEN-D2", super::desc_controls::hidden_d2),
     ] {
         results.push(case(out, id, |r| operation(out, r))?);
         let mut p = platform(out, &out.join("r4-fixtures"), &child_pin()?)?;

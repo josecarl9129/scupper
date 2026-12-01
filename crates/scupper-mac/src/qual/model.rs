@@ -226,7 +226,7 @@ mod tests {
         assert!(manifest.budgets_fit());
         assert_eq!(manifest.cell_budget_minutes - manifest.overhead_minutes, 18);
         assert_eq!(MAX_FINAL_RESTORE_SECONDS, 240);
-        assert_eq!(manifest.cases.len(), 33);
+        assert_eq!(manifest.cases.len(), 35);
         let tools: Vec<_> = manifest
             .cases
             .iter()
@@ -480,9 +480,14 @@ mod tests {
             "matrix.group == 'contracts' && {} ||",
             budget.cell_budget_minutes
         )));
-        assert_eq!(run, 23 * 60);
-        assert_eq!(cases, 21 * 60);
-        for (id, minutes, iterations) in [("Q-DESC-BOUNDS", 1, 2), ("Q-DESC-COUNT", 3, 1)] {
+        assert_eq!(run, 29 * 60);
+        assert_eq!(cases, 27 * 60);
+        for (id, minutes, iterations) in [
+            ("Q-DESC-BOUNDS", 1, 2),
+            ("Q-DESC-COUNT", 3, 1),
+            ("Q-DESC-HIDDEN-D1", 3, 9),
+            ("Q-DESC-HIDDEN-D2", 3, 9),
+        ] {
             let case = manifest
                 .cases
                 .iter()
@@ -514,13 +519,13 @@ mod tests {
             u64::from(budget.cell_budget_minutes) * 60
         );
         assert!(restore * 60 > 2 * MAX_FINAL_RESTORE_SECONDS);
-        assert!(include_str!("tool.rs").contains("\"contracts\" => 22 * 60"));
+        assert!(include_str!("tool.rs").contains("\"contracts\" => 28 * 60"));
         assert!(
-            cases + 60 <= 22 * 60,
+            cases + 60 <= 28 * 60,
             "case budgets and worker completion margin"
         );
         assert!(after > run + MAX_FINAL_RESTORE_SECONDS + 60);
-        assert!(after <= super::super::guard::MAX_ARM_SECONDS);
+        assert_eq!(after, super::super::guard::max_arm_seconds("contracts"));
         assert!(
             after + u64::from(budget.overhead_minutes) * 60
                 <= u64::from(budget.cell_budget_minutes) * 60

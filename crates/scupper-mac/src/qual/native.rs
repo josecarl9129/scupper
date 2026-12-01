@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use super::{
     CaseResult, Evidence, Manifest, Verdict,
     command::{command, unix_seconds},
-    guard::{Ack, MAX_ARM_SECONDS, check_environment, preflight_conditions},
+    guard::{Ack, check_environment, max_arm_seconds, preflight_conditions},
     recovery::{self, Writer},
     redact,
     restore_check::{self, RestoreEffects},
@@ -126,10 +126,10 @@ impl Options {
                 | "probe"
                 | "probe-hijack"
         ) || options.after == 0
-            || options.after > MAX_ARM_SECONDS
+            || options.after > max_arm_seconds(&options.group)
         {
             return Err(
-                "group must be smoke/base/tool/store/pf/pf-x/pf-x-stale/probe/probe-hijack; --after must be 1..1800 seconds"
+                "group must be smoke/base/tool/store/pf/pf-x/pf-x-stale/probe/probe-hijack/contracts; --after must be 1..1800 seconds (contracts: 1..2100)"
                     .into(),
             );
         }
@@ -562,7 +562,7 @@ fn arm(options: &Options) -> Result<()> {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>{label}</string>
-<key>ProgramArguments</key><array><string>{exe}</string><string>deadman</string><string>--after</string><string>{after}</string><string>--out</string><string>{out}</string><string>--disposable-runner</string></array>
+<key>ProgramArguments</key><array><string>{exe}</string><string>deadman</string><string>--group</string><string>{group}</string><string>--after</string><string>{after}</string><string>--out</string><string>{out}</string><string>--disposable-runner</string></array>
 <key>RunAtLoad</key><true/>
 <key>AbandonProcessGroup</key><false/>
 <key>EnvironmentVariables</key><dict><key>GITHUB_ACTIONS</key><string>true</string><key>RUNNER_ENVIRONMENT</key><string>github-hosted</string></dict>
@@ -570,7 +570,8 @@ fn arm(options: &Options) -> Result<()> {
 <key>StandardErrorPath</key><string>{out}/deadman.stderr.log</string>
 </dict></plist>
 "#,
-        after = options.after
+        after = options.after,
+        group = xml(&options.group)
     );
     let path = options.out.join("restore.plist");
     let mut file = fs::OpenOptions::new()
@@ -680,6 +681,7 @@ fn deadman(options: &Options) -> Result<()> {
     let armed_at = unix_seconds();
     let armed_monotonic = monotonic_seconds()?;
     let ack = Ack {
+        group: options.group.clone(),
         pid: std::process::id(),
         start: identity.start,
         pgid: identity.pgid,

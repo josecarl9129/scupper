@@ -45,7 +45,7 @@ class ArtifactTests(unittest.TestCase):
     def test_descendant_cases_have_independent_manifest_budgets_and_json(self):
         manifest = json.loads((REPO / "crates/scupper-mac/qualification/manifest.json").read_text())
         cases = {case["id"]: case for case in manifest["cases"]}
-        for case in ["Q-DESC-CLASSES", "Q-DESC-COUNT"]:
+        for case in ["Q-DESC-CLASSES", "Q-DESC-COUNT", "Q-DESC-HIDDEN-D1", "Q-DESC-HIDDEN-D2"]:
             self.assertEqual(cases[case]["budget_minutes"], 3)
             self.assertEqual(cases[case]["group"], "contracts")
             self.assertEqual(cases[case]["supported_assumptions"], [])
@@ -58,10 +58,184 @@ class ArtifactTests(unittest.TestCase):
         self.assertIn('("Q-DESC-CLASSES", super::desc_controls::classes)', worker)
         self.assertIn('("Q-DESC-BOUNDS", super::desc_controls::bounds)', worker)
         self.assertIn('("Q-DESC-COUNT", super::desc_controls::count)', worker)
+        for depth in [1, 2]:
+            self.assertIn(f'("Q-DESC-HIDDEN-D{depth}", super::desc_controls::hidden_d{depth})', worker)
+            self.assertEqual(cases[f"Q-DESC-HIDDEN-D{depth}"]["minimum_iterations"], 9)
         native = (REPO / "crates/scupper-mac/src/qual/desc_controls_native.rs").read_text()
         campaign = native.split("fn campaign(", 1)[1].split("pub(super) fn classes(", 1)[0]
         self.assertLess(campaign.index("controls::reserve_bound_sample("), campaign.index("controls::fixture_root("))
         self.assertLess(campaign.index("controls::reserve_bound_sample("), campaign.index("fresh(&session"))
+
+    def hidden_rows(self):
+        from desc_artifacts import HIDDEN_ROUTES, PREAMBLE, FOREIGN
+        import copy
+        def call(command, stdout='', rc=0, source=None):
+            return dict(command=['/sbin/pfctl', *command], stdout=stdout, stderr=PREAMBLE,
+                        exit_code=rc, stdin=source, timed_out=False, truncated=False)
+        rows = []
+        for depth in [1, 2]:
+            for route, kind in HIDDEN_ROUTES:
+                root = f'sq80000/a{len(rows):x}'
+                parent = root + ('/x' if depth == 2 else '')
+                path = parent + '/_pf'
+                direct = [call(['-a', path, flag]) for flag in ['-sr', '-sn', '-sT', '-sA', '-sd']]
+                direct.append(call(['-a', path, '-t', 'q', '-T', 'show']))
+                attempt = (call(['-a', path, '-t', 'q', '-T', 'add', '192.0.2.9'], rc=1)
+                           if route == 'table-add' else
+                           call(['-o', 'none', '-a', parent if route.startswith('inline-') else path, '-f', '-'],
+                                rc=1, source='fixture source'))
+                read = dict(root=root, recursive=False, descendants_reviewed=False, adapter_result='Ok(None)' if depth == 1 else FOREIGN,
+                            calls=[call(['-a', root, '-sr'])], kernel_calls=[])
+                recursive = dict(copy.deepcopy(read), recursive=True, adapter_result='Ok(None)')
+                observation = dict(phase='after-attempt', direct=copy.deepcopy(direct), populated_classes=[],
+                                   parent_text=call(['-a', parent, '-sA']), parent_verbose=call(['-a', parent, '-sA', '-v']),
+                                   kernel_parent=dict(path=parent, cap=256, result={'Ok': []}),
+                                   production=read, measurement_recursive=recursive)
+                rows.append(dict(root=root, fixture_path=path, depth=depth, route=route, **{'class': kind},
+                                 calls=[attempt, *direct], fresh_calls=[], duration_ms=1, findings=[],
+                                 missing=dict(path=path, parent=parent, target_kernel=None, parent_kernel=[], direct=direct),
+                                 attempt=attempt, observations=[observation], cleanup={'Ok': {'configuration_absent': True}}))
+        return rows
+
+    def test_hidden_artifacts_require_all_routes_raw_missing_rows_and_both_read_modes(self):
+        from desc_artifacts import validate_hidden_rows
+        import copy
+        rows = self.hidden_rows()
+        validate_hidden_rows(rows, 'assumption_holds')
+        mutations = [lambda r: r.pop(),
+                     lambda r: r[0]['missing']['direct'].pop(),
+                     lambda r: r[0]['attempt'].update(exit_code=0),
+                     lambda r: r[0]['attempt'].update(timed_out=True),
+                     lambda r: r[0]['observations'][0]['production'].update(recursive=True),
+                     lambda r: r[0]['observations'][0]['measurement_recursive'].update(adapter_result='Err(Unknown)'),
+                     lambda r: r[0]['observations'][0]['kernel_parent'].update(cap=64),
+                     lambda r: r[0].update(cleanup={'Err': 'retained content'}),
+                     lambda r: r[0]['observations'][0]['direct'][0].update(command=['/sbin/pfctl', '-a', 'other', '-sr'])]
+        for mutate in mutations:
+            broken = copy.deepcopy(rows)
+            mutate(broken)
+            with self.assertRaises(ValueError):
+                validate_hidden_rows(broken, 'assumption_holds')
+
+    def violating_hidden_rows(self, depth=1, mode='production', index=0, kind='filter'):
+        from desc_artifacts import FOREIGN
+        row = self.hidden_rows()[0 if depth == 1 else 9]
+        row['attempt']['exit_code'] = 0
+        observation = row['observations'][0]
+        observation['direct'][index]['stdout'] = 'populated content\n'
+        observation['populated_classes'] = [kind]
+        for read_mode in ['production', 'measurement_recursive']:
+            observation[read_mode]['adapter_result'] = 'Ok(None)' if read_mode == mode else FOREIGN
+        row['findings'] = [[True, f"{row['fixture_path']}: class={row['class']}; route={row['route']}; absent_modes={mode}"]]
+        return [row]
+
+    def test_hidden_split_cases_accept_only_their_own_complete_depth_matrix(self):
+        from desc_artifacts import validate_hidden_rows
+        for depth in [1, 2]:
+            rows = [row for row in self.hidden_rows() if row['depth'] == depth]
+            validate_hidden_rows(rows, 'assumption_holds', depth=depth)
+            with self.assertRaises(ValueError):
+                validate_hidden_rows(rows, 'assumption_holds', depth=3-depth)
+
+    def test_extended_deadman_cap_is_carried_only_by_the_contracts_group(self):
+        arm = self.qualification_step('Arm independent launchd restore')
+        self.assertIn('arm --group ${{ matrix.group }} --after "$after"', arm)
+        native = (REPO / 'crates/scupper-mac/src/qual/native.rs').read_text()
+        self.assertIn('options.after > max_arm_seconds(&options.group)', native)
+        self.assertIn('<string>--group</string><string>{group}</string>', native)
+        self.assertIn('group: options.group.clone()', native)
+
+    def test_hidden_violation_requires_either_mode_at_each_depth_and_exact_finding(self):
+        from desc_artifacts import validate_hidden_rows
+        for depth in [1, 2]:
+            for mode in ['production', 'measurement_recursive']:
+                rows = self.violating_hidden_rows(depth, mode)
+                validate_hidden_rows(rows, 'contract_violation', depth=depth)
+                for weaker in ['inconclusive', 'assumption_holds']:
+                    with self.assertRaises(ValueError):
+                        validate_hidden_rows(rows, weaker, depth=depth)
+                rows[0]['findings'][0][1] = 'unrelated path'
+                with self.assertRaises(ValueError):
+                    validate_hidden_rows(rows, 'contract_violation')
+                rows[0]['findings'] = []
+                with self.assertRaises(ValueError):
+                    validate_hidden_rows(rows, 'inconclusive')
+                rows[0]['observations'][0]['direct'][0]['stdout'] = ''
+                rows[0]['observations'][0]['populated_classes'] = []
+                with self.assertRaises(ValueError):
+                    validate_hidden_rows(rows, 'contract_violation')
+                validate_hidden_rows(rows, 'inconclusive')
+
+    def test_hidden_population_includes_table_addresses_and_children(self):
+        from desc_artifacts import validate_hidden_rows
+        for index, kind in [(5, 'table-addresses'), (3, 'children')]:
+            rows = self.violating_hidden_rows(index=index, kind=kind)
+            validate_hidden_rows(rows, 'contract_violation')
+            with self.assertRaises(ValueError):
+                validate_hidden_rows(rows, 'inconclusive')
+
+    def test_hidden_true_finding_cannot_be_downgraded_even_without_observations(self):
+        from desc_artifacts import validate_hidden_rows
+        rows = self.hidden_rows()[:1]
+        rows[0].update(attempt=None, observations=[], findings=[[True, 'retained violation']])
+        with self.assertRaises(ValueError):
+            validate_hidden_rows(rows, 'inconclusive')
+
+    def test_hidden_checker_rejects_missing_evidence_and_incomplete_matrix(self):
+        for case, artifact, depth in [('Q-DESC-HIDDEN', 'desc-hidden.json', None),
+                                      ('Q-DESC-HIDDEN-D1', 'desc-hidden-d1.json', 1),
+                                      ('Q-DESC-HIDDEN-D2', 'desc-hidden-d2.json', 2)]:
+            for verdict in ['assumption_holds', 'inconclusive']:
+                result = dict(self.result, case=case, verdict=verdict)
+                self.write_json(f'{case}.json', result)
+                checked = self.check()
+                self.assertNotEqual(checked.returncode, 0)
+                self.assertIn(f'{case}: invalid hidden evidence', checked.stderr)
+            result = dict(self.result, case=case)
+            self.write_json(f'{case}.json', result)
+            rows = [row for row in self.hidden_rows() if depth is None or row['depth'] == depth]
+            self.write_json(artifact, rows[:-1])
+            checked = self.check()
+            self.assertNotEqual(checked.returncode, 0)
+            self.assertIn('hidden route matrix incomplete', checked.stderr)
+            (self.root / f'{case}.json').unlink()
+            (self.root / artifact).unlink()
+
+    def test_hidden_checker_rejects_downgraded_violation_at_each_depth(self):
+        for depth in [1, 2]:
+            for mode in ['production', 'measurement_recursive']:
+                for verdict in ['inconclusive', 'assumption_holds']:
+                    case = f'Q-DESC-HIDDEN-D{depth}'
+                    self.write_json(f'{case}.json', dict(self.result, case=case, verdict=verdict))
+                    self.write_json(f'desc-hidden-d{depth}.json', self.violating_hidden_rows(depth, mode))
+                    checked = self.check()
+                    self.assertNotEqual(checked.returncode, 0)
+                    self.assertIn(f'{case}: invalid hidden evidence', checked.stderr)
+                    (self.root / f'{case}.json').unlink()
+
+    def test_hidden_missing_evidence_requires_explicit_pre_mutation_environment_reason(self):
+        case = 'Q-DESC-HIDDEN-D2'
+        result = dict(self.result, case=case, verdict='inconclusive', iterations=0, evidence=[],
+                      detail='environment failure before fixture mutation: prior hidden cleanup failed')
+        self.write_json(f'{case}.json', result)
+        self.assertEqual(self.check().returncode, 0)
+        for field, value in [('detail', 'environment failure'), ('iterations', 1), ('evidence', [{}]),
+                             ('detail', 'environment failure before fixture mutation: ')]:
+            self.write_json(f'{case}.json', dict(result, **{field: value}))
+            checked = self.check()
+            self.assertNotEqual(checked.returncode, 0)
+            self.assertIn(f'{case}: invalid hidden evidence', checked.stderr)
+
+    def test_hidden_cleanup_failure_reaches_restore_and_blocks_the_next_case(self):
+        native = (REPO / 'crates/scupper-mac/src/qual/desc_controls_native.rs').read_text()
+        hidden = native.split('fn hidden(', 1)[1]
+        marker = 'desc-hidden-cleanup-failure.json'
+        self.assertLess(hidden.index(f'out.join("{marker}").exists()'), hidden.index('controls::fixture_root('))
+        self.assertIn(f'write_json(out, "{marker}", &row)', hidden)
+        self.assertIn('desc_hidden::campaign(&[depth]', hidden)
+        restore = (REPO / 'crates/scupper-mac/src/qual/resources.rs').read_text()
+        self.assertIn(f'out.join("{marker}")', restore)
+        self.assertIn('hidden case cleanup failed before Q-RESTORE', restore)
 
     def qualification_step(self, name):
         workflow = (REPO / ".github/workflows/ci.yml").read_text()

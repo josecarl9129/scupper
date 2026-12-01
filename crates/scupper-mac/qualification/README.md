@@ -311,11 +311,13 @@ Every pf case JSON includes elapsed_ms. Q-REFS resets on exit; incomplete
 injection writers defer reset to the journaled group restore.
 
 
-The `contracts` group runs on both runners, with a 23-minute run step,
-22-minute launchd worker budget, and 1740-second independent dead-man. Its
-41-minute job reserves setup and final restoration time. It runs Q-ANCHOR,
+The `contracts` group runs on both runners, with a 29-minute run step,
+28-minute launchd worker budget, and 2100-second independent dead-man. Its
+47-minute job reserves setup and final restoration time. It runs Q-ANCHOR,
 Q-CONTRACTS (core and anchor verdicts separately), Q-E2E, Q-FLUSH and then
-Q-DESCENDANTS, Q-DESC-CLASSES, Q-DESC-BOUNDS and Q-DESC-COUNT. All cases use the root-owned harness covered by complete built/staged hash manifests;
+Q-DESCENDANTS, Q-DESC-CLASSES, Q-DESC-BOUNDS, Q-DESC-COUNT, Q-DESC-HIDDEN-D1
+and Q-DESC-HIDDEN-D2. All cases use the root-owned harness covered by complete
+built/staged hash manifests;
 `contract-copy-identities.json` binds the scratch executable to staged wireguard-go.
 
 CI 45355500636 pass-1 evidence is reviewed for 24H232 and 25G332. Both builds
@@ -736,6 +738,68 @@ by the artifact source guard; that native closure is not executed by the portabl
 mutation test. The journal test removes its temporary directory during unwinding.
 Dead-man arming retains only the last launchd poll status and writes it after
 polling, avoiding one new evidence file per poll.
+
+Q-DESC-HIDDEN-D1 and Q-DESC-HIDDEN-D2 are independent three-minute measurement
+cases with nine routes each, each sample in a fresh `FixtureNames` subtree.
+D1 measures `<fx>/_pf`; D2 measures `<fx>/x/_pf` and retains an empty named
+child beneath `x`. Eighteen 15-second sample reserves cannot fit a single
+150-second observation window. Each depth has its own 150-second observation
+window and thirty-second final cleanup reserve (9 × 15 + 30 = 165 ≤ 180).
+The contracts cases total 27 minutes; one minute of completion margin gives
+the 28-minute worker and another minute gives the 29-minute run step. The job
+limit is 47 minutes (6 setup + 29 run + 10 restore + 1 export + 1 checks).
+Only contracts may arm the dead-man for 35 minutes; other groups retain the
+30-minute maximum. Slow or incomplete native observations can still end
+Inconclusive; this split preserves the reserves without claiming runner timing.
+Both cases attempt optimizer-none direct loads of filter, table, NAT and dummynet
+content, table creation with `-T add`, inline `anchor "_pf"` filter/table/NAT
+loads, and inline `nat-anchor "_pf"` NAT syntax. Syntax rejection is retained
+as a measurement. Each call records its command, stdin, rc, stdout, stderr,
+timeout and truncation status. `desc-hidden-d1.json` / `desc-hidden-d2.json`
+and the individual `desc-hidden-d1-NN.json` / `desc-hidden-d2-NN.json` rows
+retain the observations, updated after each sample.
+
+Before each attempt, direct `-sr`, `-sn`, `-sT`, `-sA`, `-sd` and `-t q -T show`
+rows capture a missing `_pf` path beneath an existing empty node. Kernel checks
+confirm the existing parent and missing target. After every attempt, the case
+records both parent text inventories (`-sA` and `-sA -v`), parent kernel
+enumeration with cap 256, all six direct reads, and `pfanchor::read` at the
+fixture root. The production read uses `qualified` and the real REVIEWS; the
+second read uses qualification-only recursion and kernel inventory merging.
+Accepted inline content is also measured after flushing its parent's filter
+and translation references, with direct reads establishing what remains.
+
+A complete direct read showing populated `_pf` content together with
+`Ok(None)` from either the production read (real REVIEWS, descendants flag
+false) or the measurement-only recursive read is ContractViolation. Direct
+population includes `-sr`, `-sn`, `-sT`, `-sd`, `-t q -T show` addresses and
+`-sA` children of the `_pf` path. The finding records both read results and
+identifies the absent mode, exact path, class, route and phase. Any such finding
+retains precedence over later incomplete observations or cleanup failures. AssumptionHolds requires every
+route at its depth to be completely refused, complete population observations
+and verified cleanup. Accepted routes without a demonstrated absence finding,
+uncertain population, incomplete calls and deadlines are Inconclusive. The
+artifact checker rejects any weaker verdict when the rows or a true finding
+support a violation. Missing aggregate evidence is invalid unless the case
+has zero iterations, no command evidence, and an explicit environment-failure
+reason produced before fixture mutation. No native result for these cases
+has been recorded in this change.
+
+The first 150 seconds cover observations; cleanup retains the final thirty
+seconds of the case. Every implicit parent and `_pf` target is journaled before
+modification. Shared control cleanup replaces the exact `_pf` name through its
+parent with empty filter, NAT and dummynet syntax and attempts `-T kill` for
+`q`; parent class flushes and direct reads then verify removal. Refused cleanup
+syntax remains in raw evidence. Any remaining content fails cleanup and stops
+all further routes in the case. A failure in D1 also blocks D2 before fixture
+creation. `desc-hidden-cleanup-failure.json` retains the failed path and reason,
+which Q-RESTORE reports even if its retry removes the residue. The case is
+Inconclusive unless a supported violation was already observed. Q-RESTORE
+retries journaled fixture subtrees and includes every explicit target in its
+class checks even when kernel enumeration omits that target. The portable test
+`hidden_pf_child_is_not_seen_by_text_inventory` documents the present text
+inventory gap at both depths with recursion enabled and disabled, without
+changing the adapter, engine, or `descendants_reviewed = false`.
 
 ## Measurement limits
 

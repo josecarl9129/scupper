@@ -1,6 +1,12 @@
 use serde::{Deserialize, Serialize};
 
 pub(super) const MAX_ARM_SECONDS: u64 = 30 * 60;
+pub(super) fn max_arm_seconds(group: &str) -> u64 {
+    match group {
+        "contracts" => 35 * 60,
+        _ => MAX_ARM_SECONDS,
+    }
+}
 
 /// The portable part of the accident guard. Inputs are observations, not trusted
 /// authentication: a local administrator can spoof them.
@@ -18,8 +24,10 @@ pub(super) fn check_environment(
     Ok(())
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Ack {
+    #[serde(default)]
+    pub group: String,
     pub pid: u32,
     pub start: String,
     pub pgid: u32,
@@ -39,7 +47,7 @@ impl Ack {
             && !self.start.is_empty()
             && self.armed_monotonic <= now
             && now < self.fire_monotonic
-            && self.fire_monotonic - self.armed_monotonic <= MAX_ARM_SECONDS
+            && self.fire_monotonic - self.armed_monotonic <= max_arm_seconds(&self.group)
             && self.boot_session == boot_session
     }
 }
@@ -344,6 +352,7 @@ mod tests {
             assert!(check_environment(values.0, values.1, values.2, values.3).is_err());
         }
         let ack = Ack {
+            group: "smoke".into(),
             pid: 42,
             start: "recorded start".into(),
             pgid: 42,
@@ -370,6 +379,36 @@ mod tests {
             ..jumped
         };
         assert!(!invalid.fresh(150, "boot"));
+        let contracts = Ack {
+            group: "contracts".into(),
+            fire_monotonic: 100 + max_arm_seconds("contracts"),
+            ..invalid
+        };
+        assert!(contracts.fresh(150, "boot"));
+        let too_long = Ack {
+            fire_monotonic: contracts.fire_monotonic + 1,
+            ..contracts
+        };
+        assert!(!too_long.fresh(150, "boot"));
+        for group in [
+            "smoke",
+            "base",
+            "tool",
+            "store",
+            "pf",
+            "pf-x",
+            "pf-x-stale",
+            "probe",
+            "probe-hijack",
+            "unknown",
+        ] {
+            assert_eq!(max_arm_seconds(group), 30 * 60);
+            let other = Ack {
+                group: group.into(),
+                ..too_long.clone()
+            };
+            assert!(!other.fresh(150, "boot"));
+        }
     }
 
     #[test]
