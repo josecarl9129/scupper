@@ -375,7 +375,14 @@ impl NativePlatform {
             let (build, raw) = evidence(&attempt)?;
             self.expired(deadline)?;
             let rc = crate::decode::pftext::status(&raw)?;
-            crate::decode::pfanchor::qualified(build, op, rc, raw.stdout, raw.stderr)
+            crate::decode::pfanchor::qualified(
+                build,
+                op,
+                crate::platform::foreign_class(args),
+                rc,
+                raw.stdout,
+                raw.stderr,
+            )
         })();
         #[cfg(feature = "qualification")]
         self.trace_lazy(|| {

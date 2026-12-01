@@ -4,7 +4,8 @@ use crate::{decode::pfanchor, platform::SysError};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
-pub(super) const FOREIGN: SysError = SysError::Failed("foreign content in owned anchor");
+pub(super) const FOREIGN: SysError =
+    SysError::ForeignAnchorContent(crate::platform::ForeignClass::Filter);
 pub(super) const BOUND: SysError = SysError::Failed("descendant bound exceeded");
 pub(super) const BUDGET: SysError = SysError::Failed("descendant measurement budget exhausted");
 const PASS: &str = "pass quick on lo0 all no state\n";
@@ -223,18 +224,50 @@ pub(super) fn classify(
     result: &Result<Option<String>, SysError>,
     expected: &Result<Option<String>, SysError>,
 ) -> Option<(bool, String)> {
-    if result == expected {
+    if result == expected
+        || matches!(
+            (result, expected),
+            (
+                Err(SysError::ForeignAnchorContent(_)),
+                Err(SysError::ForeignAnchorContent(_))
+            )
+        )
+    {
         None
     } else if result == &Ok(None) {
         Some((true, "control read absent".into()))
     } else if result.is_ok() {
-        Some((true, format!("unexpected configuration: {result:?}")))
+        Some((
+            true,
+            format!(
+                "unexpected configuration: {}",
+                super::contract_check::artifact_read_result(result)
+            ),
+        ))
     } else {
         Some((
             false,
-            format!("wrong adapter error: {result:?}; expected {expected:?}"),
+            format!(
+                "wrong adapter error: {}; expected {}",
+                super::contract_check::artifact_read_result(result),
+                super::contract_check::artifact_read_result(expected)
+            ),
         ))
     }
+}
+
+/// Evidence emitted by the native control read, kept portable for fake reads.
+pub(super) fn control_read_evidence(
+    root: &str,
+    recursive: bool,
+    calls: &[Evidence],
+    successful_steps: usize,
+    after_steps: Option<usize>,
+    result: &Result<Option<String>, SysError>,
+) -> Value {
+    json!({"root":root,"recursive":recursive,"kernel_child_cap":64,"calls":calls,
+        "successful_steps":successful_steps,"injected_after":after_steps,
+        "adapter_result":super::contract_check::artifact_read_result(result)})
 }
 
 fn check(
@@ -255,8 +288,8 @@ fn check(
     if let Some(finding) = classify(&result, expected) {
         findings.push(finding);
     }
-    rows.push(json!({"phase":phase,"adapter_result":format!("{result:?}"),
-        "expected":format!("{expected:?}"),"after_successful_steps":after_steps,"case_deadline_expired":expired,"duration_ms":start.elapsed().as_millis()}));
+    rows.push(json!({"phase":phase,"adapter_result":super::contract_check::artifact_read_result(&result),
+        "expected":super::contract_check::artifact_read_result(expected),"after_successful_steps":after_steps,"case_deadline_expired":expired,"duration_ms":start.elapsed().as_millis()}));
 }
 
 /// Pin the actual failing inventory call, rather than crediting any Unknown.

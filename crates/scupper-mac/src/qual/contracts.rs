@@ -149,6 +149,7 @@ fn reviewed_row(e: &Evidence, op: pfanchor::Operation) -> Result<pfanchor::Text>
     pfanchor::proposed(
         &pftext::Build::system()?,
         op,
+        crate::platform::ForeignClass::Translation,
         e.exit_code.ok_or("missing pfctl exit")?,
         e.stdout.as_bytes(),
         e.stderr.as_bytes(),
@@ -314,7 +315,7 @@ pub(super) fn worker(out: &Path) -> Result<()> {
                 // Preserve failed cleanup as evidence; independent restore retries.
                 let cleanup = scoped(out, &mut p, path);
                 let absence = super::resources::anchor_read(out, path, end());
-                let record = json!({"case":id,"anchor":path,"cleanup":format!("{cleanup:?}"),"absence":format!("{absence:?}")});
+                let record = json!({"case":id,"anchor":path,"cleanup":format!("{cleanup:?}"),"absence":super::super::contract_check::artifact_read_result(&absence)});
                 write_json(
                     out,
                     &format!("{}.json", super::unique("contracts-between-cases")),
@@ -873,7 +874,7 @@ fn measure_remove(out: &Path, p: &mut NativePlatform, path: &str) -> Result<Valu
         scoped(out, p, path)?;
         let absence = super::resources::anchor_read(out, path, end());
         return Ok(
-            json!({"absence":format!("{absence:?}"),"gone":absence.is_ok_and(|a|a.is_none()),"inventory":inventory(out,p,path)?}),
+            json!({"absence":super::super::contract_check::artifact_read_result(&absence),"gone":absence.is_ok_and(|a|a.is_none()),"inventory":inventory(out,p,path)?}),
         );
     }
     budget()?;
@@ -882,7 +883,7 @@ fn measure_remove(out: &Path, p: &mut NativePlatform, path: &str) -> Result<Valu
     scoped(out, p, path)?;
     let absence = super::resources::anchor_read(out, path, end());
     Ok(
-        json!({"adapter_ok":adapter.is_ok(),"adapter_result":format!("{adapter:?}"),"absence":format!("{absence:?}"),"gone":absence.is_ok_and(|a|a.is_none()),"inventory":inventory(out,p,path)?}),
+        json!({"adapter_ok":adapter.is_ok(),"adapter_result":format!("{adapter:?}"),"absence":super::super::contract_check::artifact_read_result(&absence),"gone":absence.is_ok_and(|a|a.is_none()),"inventory":inventory(out,p,path)?}),
     )
 }
 type Findings = Vec<(bool, String)>;
@@ -1019,7 +1020,7 @@ fn anchor_lifecycle(out: &Path, r: &mut CaseResult) -> Result<()> {
         write_json(
             out,
             &format!("anchor-lifecycle-{iteration:02}.json"),
-            &json!({"a_source":first.as_str(),"a_load":format!("{a:?}"),"a_read":format!("{a_read:?}"),"a_read_raw":a_raw,"b_source":second.as_str(),"b_load":format!("{b:?}"),"b_read":format!("{b_read:?}"),"b_read_raw":b_raw,"remove":remove,"unhooked":true,"reviewed_text_rows":true}),
+            &json!({"a_source":first.as_str(),"a_load":format!("{a:?}"),"a_read":super::super::contract_check::artifact_read_result(&a_read),"a_read_raw":a_raw,"b_source":second.as_str(),"b_load":format!("{b:?}"),"b_read":super::super::contract_check::artifact_read_result(&b_read),"b_read_raw":b_raw,"remove":remove,"unhooked":true,"reviewed_text_rows":true}),
         )?;
         budget()?;
         ensure(p.fence() == Fence::Closed, "lifecycle tool not reaped")?;
@@ -1131,7 +1132,7 @@ fn fixture<T>(
             let after = p.read_anchor(Deadline(scupper_darwin::monotonic_raw().as_secs() + 8));
             (removed, after)
         });
-    let record = json!({"fixture":name,"remove":format!("{removed:?}"),"after":format!("{after:?}"),"observation_error":observation.as_ref().err().map(ToString::to_string)});
+    let record = json!({"fixture":name,"remove":format!("{removed:?}"),"after":super::super::contract_check::artifact_read_result(&after),"observation_error":observation.as_ref().err().map(ToString::to_string)});
     // Record contamination before any fallible final evidence write can return.
     if after != Ok(None) {
         write_json(out, "shared-anchor-cleanup-failure.json", &record)?;
@@ -1287,7 +1288,7 @@ fn foreign_fixtures(out: &Path, p: &mut NativePlatform, findings: &mut Findings)
                 write_json(
                     out,
                     &format!("anchor-foreign-{name}.json"),
-                    &json!({"source":source,"load":load,"classes":raw_classes,"adapter_read":format!("{read:?}"),
+                    &json!({"source":source,"load":load,"classes":raw_classes,"adapter_read":super::super::contract_check::artifact_read_result(&read),
                     "cleanup":"see fixture cleanup artifact","rejected":!load.complete()}),
                 )?;
                 env(
@@ -2086,7 +2087,10 @@ fn flush_cleanup(out: &Path) -> Result<()> {
             }
             let after = super::resources::anchor_read(out, path, deadline);
             if after != Ok(None) {
-                failures.push(format!("{path} final read: {after:?}"));
+                failures.push(format!(
+                    "{path} final read: {}",
+                    super::super::contract_check::artifact_read_result(&after)
+                ));
             }
         }
     }

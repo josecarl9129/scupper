@@ -10,11 +10,7 @@ pub(super) fn cleanup_contradicted(
     removed: &Result<(), SysError>,
     after: &Result<Option<String>, SysError>,
 ) -> bool {
-    removed.is_ok()
-        && matches!(
-            after,
-            Ok(Some(_)) | Err(SysError::Failed("foreign content in owned anchor"))
-        )
+    removed.is_ok() && matches!(after, Ok(Some(_)) | Err(SysError::ForeignAnchorContent(_)))
 }
 
 #[cfg(test)]
@@ -27,7 +23,9 @@ mod cleanup_tests {
             (Ok(None), false),
             (Ok(Some("block all".into())), true),
             (
-                Err(SysError::Failed("foreign content in owned anchor")),
+                Err(SysError::ForeignAnchorContent(
+                    crate::platform::ForeignClass::Filter,
+                )),
                 true,
             ),
             (Err(SysError::Unknown), false),
@@ -302,7 +300,7 @@ mod tests {
         for error in [
             SysError::Unknown,
             SysError::Failed("anchor missing after load"),
-            SysError::Failed("foreign content in owned anchor"),
+            SysError::ForeignAnchorContent(crate::platform::ForeignClass::Filter),
             SysError::Failed("anchor configuration persists"),
         ] {
             assert!(!anchor_error_is_inconclusive(&error));
@@ -640,7 +638,7 @@ pub(super) fn underscore_read_error(
         && evidence.stderr.as_bytes() == crate::decode::pftext::ALTQ_PREAMBLE
         && error == SysError::Unknown
     {
-        SysError::Failed("foreign content in owned anchor")
+        SysError::ForeignAnchorContent(crate::platform::ForeignClass::Filter)
     } else {
         error
     }
@@ -670,7 +668,7 @@ pub(super) fn read_only_underscore(
         match read(op, flag) {
             Ok(Text::Present(text)) => content |= flag != "-sA" && !text.is_empty(),
             Ok(Text::Missing) => (),
-            Err(SysError::Failed("foreign content in owned anchor")) => content = true,
+            Err(SysError::ForeignAnchorContent(_)) => content = true,
             other => failures.push(format!(
                 "underscore anchor read failed: {path} {flag}: {other:?}"
             )),
@@ -751,7 +749,7 @@ mod pass3_tests {
                 Err(if actual == "-sr" {
                     super::underscore_read_error("a/_x", op, &evidence, SysError::Unknown)
                 } else {
-                    SysError::Failed("foreign content in owned anchor")
+                    SysError::ForeignAnchorContent(crate::platform::foreign_class(&[actual]))
                 })
             })
             .unwrap();
@@ -808,5 +806,46 @@ mod pass3_tests {
             assert!(super::unmodifiable_anchor(path));
         }
         assert!(!super::unmodifiable_anchor("a/q_child"));
+    }
+}
+
+/// Stable artifact spelling retained across the typed error rename.
+pub(super) fn artifact_read_result(result: &Result<Option<String>, SysError>) -> String {
+    if matches!(result, Err(SysError::ForeignAnchorContent(_))) {
+        "Err(Failed(\"foreign content in owned anchor\"))".into()
+    } else {
+        format!("{result:?}")
+    }
+}
+
+#[cfg(test)]
+mod foreign_class_tests {
+    use super::*;
+    use crate::platform::ForeignClass;
+
+    #[test]
+    fn every_foreign_class_keeps_qualification_outcomes() {
+        for class in [
+            ForeignClass::Filter,
+            ForeignClass::Translation,
+            ForeignClass::Table,
+            ForeignClass::Dummynet,
+            ForeignClass::Child,
+        ] {
+            let error = SysError::ForeignAnchorContent(class);
+            assert!(!anchor_error_is_inconclusive(&error));
+            assert!(cleanup_contradicted(&Ok(()), &Err(error.clone())));
+            let failures = read_only_underscore("a/_x", |_, _| Err(error.clone())).unwrap();
+            assert_eq!(failures, ["unremovable _-anchor content: a/_x"]);
+            let reads = super::super::recovery::read_anchors(["a/_x".into()], |_| {
+                Err(super::super::recovery::AnchorReadError {
+                    error: error.clone(),
+                    detail: error.to_string(),
+                })
+            });
+            assert_eq!(reads.violations.len(), 1);
+            assert!(reads.violations[0].starts_with("journaled anchor has configuration:"));
+            assert_eq!(reads.inconclusive, Vec::<String>::new());
+        }
     }
 }

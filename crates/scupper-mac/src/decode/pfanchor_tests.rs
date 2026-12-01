@@ -110,18 +110,58 @@ fn every_proposed_row_is_build_pinned_and_reviewed() {
         ];
         for (op, out, err) in rows {
             assert!(
-                qualified(&build, op, 0, out, &err).is_ok(),
+                qualified(&build, op, ForeignClass::Translation, 0, out, &err).is_ok(),
                 "{op:?} {err:?}"
             );
-            assert!(qualified(&Build::fixture("unknown"), op, 0, out, &err).is_err());
-            assert!(qualified(&build, op, 1, out, &err).is_err());
-            assert!(qualified(&build, op, 0, out, b"").is_err());
-            assert!(qualified(&build, op, 0, out, &err[..err.len() - 1]).is_err());
+            assert!(
+                qualified(
+                    &Build::fixture("unknown"),
+                    op,
+                    ForeignClass::Translation,
+                    0,
+                    out,
+                    &err
+                )
+                .is_err()
+            );
+            assert!(qualified(&build, op, ForeignClass::Translation, 1, out, &err).is_err());
+            assert!(qualified(&build, op, ForeignClass::Translation, 0, out, b"").is_err());
+            assert!(
+                qualified(
+                    &build,
+                    op,
+                    ForeignClass::Translation,
+                    0,
+                    out,
+                    &err[..err.len() - 1]
+                )
+                .is_err()
+            );
             for extra in [b"unexpected\n".as_slice(), b"\0", b"\n"] {
-                assert!(qualified(&build, op, 0, out, &[err.as_slice(), extra].concat()).is_err());
+                assert!(
+                    qualified(
+                        &build,
+                        op,
+                        ForeignClass::Translation,
+                        0,
+                        out,
+                        &[err.as_slice(), extra].concat()
+                    )
+                    .is_err()
+                );
             }
             if !out.is_empty() {
-                assert!(qualified(&build, op, 0, &out[..out.len() - 1], &err).is_err());
+                assert!(
+                    qualified(
+                        &build,
+                        op,
+                        ForeignClass::Translation,
+                        0,
+                        &out[..out.len() - 1],
+                        &err
+                    )
+                    .is_err()
+                );
             }
         }
     }
@@ -134,6 +174,7 @@ fn unknown_counts_inventories_and_foreign_classes_fail() {
             proposed(
                 &b,
                 Operation::States,
+                ForeignClass::Translation,
                 0,
                 b"",
                 [
@@ -160,6 +201,7 @@ fn unknown_counts_inventories_and_foreign_classes_fail() {
             proposed(
                 &b,
                 Operation::Inventory,
+                ForeignClass::Translation,
                 0,
                 text.as_bytes(),
                 pftext::ALTQ_PREAMBLE
@@ -172,11 +214,12 @@ fn unknown_counts_inventories_and_foreign_classes_fail() {
             proposed(
                 &b,
                 Operation::Extra,
+                ForeignClass::Translation,
                 0,
                 text.as_bytes(),
                 pftext::ALTQ_PREAMBLE
             ),
-            Err(SysError::Failed("foreign content in owned anchor"))
+            Err(SysError::ForeignAnchorContent(ForeignClass::Translation))
         );
     }
     assert!(source("block all\n").is_ok());
@@ -421,6 +464,7 @@ fn load_requires_exact_warning_then_altq_and_optimizer_none() {
             qualified(
                 &build,
                 Operation::Load,
+                ForeignClass::Translation,
                 0,
                 b"",
                 &[LOAD_WARNING, pftext::ALTQ_PREAMBLE].concat()
@@ -434,7 +478,17 @@ fn load_requires_exact_warning_then_altq_and_optimizer_none() {
             [pftext::ALTQ_PREAMBLE, LOAD_WARNING].concat(),
             [LOAD_WARNING, LOAD_WARNING, pftext::ALTQ_PREAMBLE].concat(),
         ] {
-            assert!(qualified(&build, Operation::Load, 0, b"", &bad).is_err());
+            assert!(
+                qualified(
+                    &build,
+                    Operation::Load,
+                    ForeignClass::Translation,
+                    0,
+                    b"",
+                    &bad
+                )
+                .is_err()
+            );
         }
     }
 }
@@ -446,7 +500,7 @@ fn removal_skips_flush_only_after_complete_configuration_absence() {
     io.done();
     for first in [
         Err(SysError::Unknown),
-        Err(SysError::Failed("foreign content in owned anchor")),
+        Err(SysError::ForeignAnchorContent(ForeignClass::Filter)),
     ] {
         let mut rows = vec![(&["-a", "scupper-qual", "-sA"][..], first)];
         for args in [
@@ -482,6 +536,7 @@ fn parent_scope_and_named_absence_must_agree() {
             proposed(
                 &build,
                 Operation::Inventory,
+                ForeignClass::Translation,
                 0,
                 b"",
                 [
@@ -498,6 +553,7 @@ fn parent_scope_and_named_absence_must_agree() {
         proposed(
             &build,
             Operation::Filter,
+            ForeignClass::Translation,
             1,
             b"",
             b"pfctl: DIOCGETRULES: Invalid argument\n"
@@ -518,6 +574,7 @@ fn production_grammar_excludes_harness_syntax() {
             proposed(
                 &build,
                 Operation::Filter,
+                ForeignClass::Translation,
                 0,
                 row.as_bytes(),
                 pftext::ALTQ_PREAMBLE
@@ -529,6 +586,7 @@ fn production_grammar_excludes_harness_syntax() {
             proposed(
                 &build,
                 Operation::HarnessFilter,
+                ForeignClass::Translation,
                 0,
                 row.as_bytes(),
                 pftext::ALTQ_PREAMBLE
@@ -552,11 +610,12 @@ fn filter_foreign_classes_have_exact_error() {
                 proposed(
                     &Build::fixture(name),
                     Operation::Filter,
+                    ForeignClass::Translation,
                     0,
                     line.as_bytes(),
                     pftext::ALTQ_PREAMBLE
                 ),
-                Err(SysError::Failed("foreign content in owned anchor"))
+                Err(SysError::ForeignAnchorContent(ForeignClass::Filter))
             );
         }
     }
@@ -679,6 +738,7 @@ impl Commands for Tree {
         proposed(
             &Build::fixture("24H232"),
             op,
+            crate::platform::foreign_class(args),
             0,
             out.as_bytes(),
             pftext::ALTQ_PREAMBLE,
@@ -900,7 +960,7 @@ fn underscore_flush_refusal_is_distinct_error_never_success() {
             Operation::Dummynet,
         ] {
             assert_eq!(
-                proposed(&build, op, 1, b"", &stderr),
+                proposed(&build, op, ForeignClass::Translation, 1, b"", &stderr),
                 Err(SysError::Failed("pfctl refuses _-anchor modification"))
             );
             for (rc, stdout, err) in [
@@ -909,19 +969,27 @@ fn underscore_flush_refusal_is_distinct_error_never_success() {
                 (1, b"".as_slice(), [stderr.as_slice(), b"extra\n"].concat()),
             ] {
                 assert_eq!(
-                    proposed(&build, op, rc, stdout, &err),
+                    proposed(&build, op, ForeignClass::Translation, rc, stdout, &err),
                     Err(SysError::Unknown)
                 );
             }
         }
         assert_eq!(
-            proposed(&build, Operation::Load, 1, b"", &stderr),
+            proposed(
+                &build,
+                Operation::Load,
+                ForeignClass::Translation,
+                1,
+                b"",
+                &stderr
+            ),
             Err(SysError::Unknown)
         );
         assert_eq!(
             proposed(
                 &Build::fixture("unreviewed"),
                 Operation::Rules,
+                ForeignClass::Translation,
                 1,
                 b"",
                 &stderr
@@ -956,6 +1024,7 @@ fn underscore_refusal_literal_matches_both_reviewed_rows() {
                 proposed(
                     &build,
                     op,
+                    ForeignClass::Translation,
                     i32::try_from(row["exit_code"].as_i64().unwrap()).unwrap(),
                     row["stdout"].as_str().unwrap().as_bytes(),
                     row["stderr"].as_str().unwrap().as_bytes()
@@ -999,7 +1068,7 @@ fn hidden_filter_child_is_rejected_despite_empty_text_inventory() {
             io.nodes.entry(hidden.clone()).or_default().0 = "block all\n".into();
             assert_eq!(
                 read(&mut io, &path()),
-                Err(SysError::Failed("foreign content in owned anchor"))
+                Err(SysError::ForeignAnchorContent(ForeignClass::Child))
             );
             assert_eq!(
                 io.calls.iter().any(|args| args.get(1) == Some(&hidden)),
@@ -1030,7 +1099,11 @@ fn hidden_table_at_both_depths_never_reports_success() {
                     io.tables.insert(target.into());
                     assert_eq!(
                         read(&mut io, &path()),
-                        Err(SysError::Failed("foreign content in owned anchor"))
+                        Err(SysError::ForeignAnchorContent(if recursive {
+                            ForeignClass::Table
+                        } else {
+                            ForeignClass::Child
+                        }))
                     );
                     if recursive {
                         assert!(io.calls.iter().any(|args| args == &["-a", target, "-sT"]));
@@ -1061,7 +1134,7 @@ fn hidden_empty_child_requires_review_and_is_read_recursively() {
         let mut io = hidden_tree(false, depth);
         assert_eq!(
             read(&mut io, &path()),
-            Err(SysError::Failed("foreign content in owned anchor"))
+            Err(SysError::ForeignAnchorContent(ForeignClass::Child))
         );
         let mut io = hidden_tree(true, depth);
         assert_eq!(read(&mut io, &path()), Ok(None));
@@ -1197,7 +1270,7 @@ fn owned_hidden_name_presence_comes_from_kernel_parent() {
         assert_eq!(
             read(&mut io, &hidden),
             if populated {
-                Err(SysError::Failed("foreign content in owned anchor"))
+                Err(SysError::ForeignAnchorContent(ForeignClass::Table))
             } else {
                 Ok(None)
             }

@@ -915,6 +915,7 @@ impl crate::decode::pfanchor::Commands for AnchorInventory<'_> {
             } else {
                 op
             },
+            crate::platform::foreign_class(args),
             evidence
                 .exit_code
                 .ok_or(crate::platform::SysError::Unknown)?,
@@ -1012,7 +1013,10 @@ pub(super) fn cleanup_measurement(out: &Path, root: &str) -> Result<()> {
         &crate::decode::pfanchor::AnchorPath::new(super::super::desc_inventory::ROOT)?,
     );
     if after != Ok(None) {
-        failures.push(format!("measurement absence: {after:?}"));
+        failures.push(format!(
+            "measurement absence: {}",
+            super::super::contract_check::artifact_read_result(&after)
+        ));
     }
     if failures.is_empty() {
         Ok(())
@@ -1105,7 +1109,10 @@ pub(super) fn cleanup_length_sample(
             if path == super::super::desc_inventory::ROOT {
                 return match anchor_read(self.io.out, path, self.io.deadline) {
                     Ok(None) => Ok(()),
-                    other => Err(format!("measurement tree absence: {other:?}")),
+                    other => Err(format!(
+                        "measurement tree absence: {}",
+                        super::super::contract_check::artifact_read_result(&other)
+                    )),
                 };
             }
             sample_classes_absent(self.io.out, path, self.io.deadline, own_child)
@@ -1148,9 +1155,14 @@ pub(super) fn control_read(
     };
     let result = crate::decode::pfanchor::AnchorPath::new(root)
         .and_then(|path| crate::decode::pfanchor::read(&mut io, &path));
-    let evidence = json!({"root":root,"recursive":io.inner.measurement_descendants,
-        "kernel_child_cap":64,"calls":io.inner.captures,"successful_steps":io.successful,"injected_after":after_steps,
-        "adapter_result":format!("{result:?}")});
+    let evidence = super::super::desc_controls::control_read_evidence(
+        root,
+        io.inner.measurement_descendants,
+        &io.inner.captures,
+        io.successful,
+        after_steps,
+        &result,
+    );
     (result, evidence)
 }
 pub(super) fn anchor_read(
@@ -1255,7 +1267,13 @@ pub(super) fn restored_anchor_names(
             Ok(false) => reads
                 .violations
                 .push(format!("anchor parent has foreign content: {parent}")),
-            Err(error) if matches!(error.error, crate::platform::SysError::Failed(_)) => {
+            Err(error)
+                if matches!(
+                    error.error,
+                    crate::platform::SysError::Failed(_)
+                        | crate::platform::SysError::ForeignAnchorContent(_)
+                ) =>
+            {
                 reads
                     .violations
                     .push(format!("anchor parent read failed: {parent}: {error}"));

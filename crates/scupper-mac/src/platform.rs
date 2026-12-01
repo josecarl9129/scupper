@@ -69,9 +69,10 @@ use scupper_core::mac::{
     PhysicalInterface, Tunnel, TunnelGeneration, policy::AnchorText, verify::Observations,
 };
 use std::{collections::BTreeSet, net::SocketAddrV4, path::Path, time::Duration};
+pub(crate) use types::foreign_class;
 pub use types::{
-    CheapObservation, Config, ConfigKey, Deadline, InstallRecord, InstallRecordReader,
-    OWNED_DNS_KEY, Setting, SysError, Timings,
+    CheapObservation, Config, ConfigKey, Deadline, ForeignClass, InstallRecord,
+    InstallRecordReader, OWNED_DNS_KEY, Setting, SysError, Timings,
 };
 
 #[cfg(feature = "testing")]

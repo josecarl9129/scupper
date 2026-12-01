@@ -228,6 +228,7 @@ impl<I: Io> Commands for Reader<'_, I> {
         let text = pfanchor::qualified(
             &self.build()?,
             op,
+            crate::platform::foreign_class(args),
             call.exit_code.ok_or(SysError::Unknown)?,
             call.stdout.as_bytes(),
             call.stderr.as_bytes(),
@@ -248,7 +249,7 @@ fn read(io: &mut impl Io, root: &str, recursive: bool) -> Value {
         .build()
         .ok()
         .map(|build| pfanchor::descendants_reviewed(&build));
-    json!({"root":root,"recursive":recursive,"descendants_reviewed":reviewed_descendants,"adapter_result":format!("{result:?}"),
+    json!({"root":root,"recursive":recursive,"descendants_reviewed":reviewed_descendants,"adapter_result":super::contract_check::artifact_read_result(&result),
         "calls":reader.calls,"kernel_calls":reader.kernels})
 }
 

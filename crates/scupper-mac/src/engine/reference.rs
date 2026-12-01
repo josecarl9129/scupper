@@ -829,6 +829,9 @@ impl<P: Platform> Engine<P> {
 }
 fn failure(error: &SysError, now: u64) -> Event {
     match error {
+        SysError::ForeignAnchorContent(class) => {
+            Event::Failed(Reason::ForeignAnchorContent(*class))
+        }
         SysError::Failed(reason) => Event::Failed(Reason::Observation(reason)),
         _ => Event::Failed(Reason::Unknown { since: now }),
     }

@@ -321,6 +321,9 @@ pub struct FakePlatform {
     /// Deliberately nonconforming adapter response for `ClearIntent` regression tests.
     #[cfg(test)]
     pub anchor_readback_raw: Option<String>,
+    /// Exact anchor read failure for error propagation regression tests.
+    #[cfg(test)]
+    pub anchor_read_error: Option<SysError>,
 
     /// Optional complete method audit, independent of the model's effect log.
     pub method_trace: Option<std::cell::RefCell<Vec<&'static str>>>,
@@ -595,6 +598,8 @@ impl FakePlatform {
             child_path_trace: Vec::new(),
             #[cfg(test)]
             anchor_readback_raw: None,
+            #[cfg(test)]
+            anchor_read_error: None,
 
             method_trace: None,
             #[cfg(any(test, feature = "qualification"))]
@@ -2491,6 +2496,10 @@ impl Platform for FakePlatform {
             trace.borrow_mut().push("read_anchor");
         }
         self.checked(Call::ReadAnchor, deadline)?;
+        #[cfg(test)]
+        if let Some(error) = &self.anchor_read_error {
+            return Err(error.clone());
+        }
         if let Some(text) = self.anchor_write_before_readback.take() {
             self.anchor = Some(text);
             #[cfg(test)]

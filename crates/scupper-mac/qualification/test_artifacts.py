@@ -465,11 +465,24 @@ exit 1
                          stdout='' if name.startswith('table-zero') else '192.0.2.9\n')
             calls.append(table)
             reads = [dict(phase=phase, adapter_result=outcome, expected=outcome, duration_ms=1) for phase, outcome in phases]
+            # Native adapter evidence is constructed independently of the checked reads.
+            adapter_outcomes = {
+                'populated': 'Err(Failed("foreign content in owned anchor"))',
+                'translation-removed': 'Err(Failed("foreign content in owned anchor"))',
+                'table-removed': 'Err(Failed("foreign content in owned anchor"))',
+                'empty-counterpart': 'Ok(None)', 'last-accepted': 'Ok(None)',
+                'first-rejected': 'Err(Unknown)' if name == 'Depth' else 'Err(Failed("descendant bound exceeded"))',
+                'injected-budget': 'Err(Failed("descendant measurement budget exhausted"))',
+                'uninjected-counterpart': 'Ok(None)',
+            }
+            adapter_reads = [dict(calls=[dict(copy.deepcopy(call), started_unix_ms=10) for call in calls],
+                                  recursive=True, adapter_result=adapter_outcomes[phase],
+                                  successful_steps=8 if phase == 'injected-budget' else 10,
+                                  injected_after=8 if phase == 'injected-budget' else None)
+                             for phase, _ in phases]
             rows.append(dict(name=name, fixture_path='sq80000/a0/c', depth=1,
                              **{'class': 'mixed' if name == 'mixed' else name.split('-child')[0].split('-grandchild')[0] if name.startswith('table-') else 'dummynet' if name.startswith('dummynet') else 'rdr' if name.startswith('rdr') else 'nat'},
-                             calls=calls, fresh_calls=calls, reads=reads, adapter_reads=[dict(calls=[dict(copy.deepcopy(call), started_unix_ms=10) for call in calls], recursive=True, adapter_result=read['adapter_result'],
-                             successful_steps=8 if read['phase'] == 'injected-budget' else 10,
-                             injected_after=8 if read['phase'] == 'injected-budget' else None) for read in reads],
+                             calls=calls, fresh_calls=calls, reads=reads, adapter_reads=adapter_reads,
                              findings=[], duration_ms=10, phase_durations_ms={'setup': 1, 'traversal': 1, 'cleanup': 1}, cleanup={'Ok': {'configuration_absent': True}}))
             if bounds or count:
                 rows[-1]['fixture_path'] = 'sq80000/a0'
@@ -504,6 +517,19 @@ exit 1
         rows[1]['adapter_reads'][1]['successful_steps'] = 0
         with self.assertRaises(ValueError):
             validate_desc_rows(rows, bounds=True, holds=True)
+
+    def test_independent_adapter_read_spelling_must_match_checked_foreign_read(self):
+        from desc_artifacts import validate_desc_rows
+        rows = self.desc_rows()
+        row = rows[0]
+        self.assertEqual(row['reads'][0]['adapter_result'],
+                         'Err(Failed("foreign content in owned anchor"))')
+        self.assertEqual(row['adapter_reads'][0]['adapter_result'],
+                         row['reads'][0]['adapter_result'])
+        validate_desc_rows(rows, holds=True)
+        row['adapter_reads'][0]['adapter_result'] = 'Err(ForeignAnchorContent(Translation))'
+        with self.assertRaisesRegex(ValueError, 'unrelated result'):
+            validate_desc_rows(rows, holds=True)
 
     def test_count_requires_exactly_the_64_and_65_boundary_reads(self):
         import copy

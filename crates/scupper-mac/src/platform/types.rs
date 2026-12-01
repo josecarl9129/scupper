@@ -1,9 +1,21 @@
 //! Shared value types for the engine platform boundary.
+pub use scupper_core::mac::verify::ForeignClass;
 use scupper_core::mac::{
     Inputs,
     verify::{Qualification, Transport},
 };
 use serde::{Deserialize, Serialize};
+
+/// Label an existing pf read without changing its interpretation.
+pub(crate) fn foreign_class(args: &[&str]) -> ForeignClass {
+    match args.last().copied() {
+        Some("-sn") => ForeignClass::Translation,
+        Some("-sT") => ForeignClass::Table,
+        Some("-sd") => ForeignClass::Dummynet,
+        Some("-sA") => ForeignClass::Child,
+        _ => ForeignClass::Filter,
+    }
+}
 
 /// Absolute deadline in the sleep-counting clock domain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,6 +23,9 @@ pub struct Deadline(pub u64);
 /// An operation failure; timeouts do not imply rollback.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SysError {
+    /// Confirmed foreign configuration in the helper's owned pf anchor.
+    #[error("foreign content in owned anchor")]
+    ForeignAnchorContent(ForeignClass),
     /// Child executable missing, unreadable or inconsistent with its pin.
     #[error("pinned child unavailable")]
     PinnedChildUnavailable,

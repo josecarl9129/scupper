@@ -1454,6 +1454,7 @@ proptest! {
         seq in 2..COUNTER_MAX, owner in prop::option::of(any::<u32>()),
         generation in prop::option::of(1..COUNTER_MAX),
         text in "[A-Za-z0-9 .,:;()/_-]{0,256}",
+        foreign_class in prop::option::of(0u64..=4),
         request_ids in prop::collection::vec(0..COUNTER_MAX, 0..=8),
         with_helper in any::<bool>(),
         release_unknown in any::<[bool; 2]>(),
@@ -1479,7 +1480,10 @@ proptest! {
             }
             e
         }));
-        snapshot.machine.last_error = Some(ReasonRecord { kind: 5, text: text.try_into().unwrap(), argument: u64::MAX });
+        snapshot.machine.last_error = Some(foreign_class.map_or_else(
+            || ReasonRecord { kind: 5, text: text.try_into().unwrap(), argument: u64::MAX },
+            |argument| ReasonRecord { kind: 13, text: BoundedText::default(), argument },
+        ));
         snapshot.requests = request_ids.into_iter().map(|id| RequestRecord { id, kind: RequestKind::Join }).collect::<Vec<_>>().try_into().unwrap();
         snapshot.helper = with_helper.then(|| helper(u32::MAX));
         let durable = snapshot.validate().unwrap();
@@ -1676,4 +1680,76 @@ fn image_different_histories_are_unknown_without_epoch() {
     assert!(!snapshot.image_history.known);
     assert_eq!(snapshot.image_history.boot, None);
     assert!(snapshot.image_history.uuids.contains(&[2; 16]));
+}
+
+#[test]
+fn foreign_reason_round_trip_and_status_text() {
+    for (argument, class, label) in [
+        (0, ForeignClass::Filter, "filter"),
+        (1, ForeignClass::Translation, "translation"),
+        (2, ForeignClass::Table, "table"),
+        (3, ForeignClass::Dummynet, "dummynet"),
+        (4, ForeignClass::Child, "child"),
+    ] {
+        let reason = Reason::ForeignAnchorContent(class);
+        assert_eq!(
+            reason.to_string(),
+            format!(
+                "foreign {label} configuration in the helper's pf anchor; the helper cannot remove it with its own operations"
+            )
+        );
+        let record = ReasonRecord::try_from(&reason).unwrap();
+        assert_eq!(record.kind, 13);
+        assert_eq!(record.argument, argument);
+        assert_eq!(record.to_core().unwrap(), reason);
+        let durable = Durable {
+            last_error: Some(reason),
+            ..Durable::default()
+        };
+        let json = serde_json::to_vec(&DurableRecord::try_from(&durable).unwrap()).unwrap();
+        let restored: DurableRecord = serde_json::from_slice(&json).unwrap();
+        assert_eq!(restored.to_core().unwrap(), durable);
+    }
+}
+
+#[test]
+fn foreign_reason_rejects_unknown_kind_and_class() {
+    for (kind, argument) in [(14, 0), (u8::MAX, 0), (13, 5), (13, u64::MAX)] {
+        let record = ReasonRecord {
+            kind,
+            argument,
+            text: BoundedText::default(),
+        };
+        assert!(record.to_core().is_err());
+        let record = DurableRecord {
+            last_error: Some(record),
+            ..DurableRecord::default()
+        };
+        assert!(record.to_core().is_err());
+    }
+}
+
+#[test]
+fn snapshot_with_previous_foreign_observation_error_still_loads() {
+    // Construct the old record directly, bypassing the current typed reason encoder.
+    let mut old = Snapshot::initial(Some(501), Some(boot()));
+    old.machine.last_error = Some(ReasonRecord {
+        kind: 5,
+        text: "foreign content in owned anchor".try_into().unwrap(),
+        argument: 0,
+    });
+    let bytes = raw(7, &serde_json::to_vec(&old).unwrap());
+    let StartDecision::Trust { snapshot, .. } = decide(
+        classify_copy(CopyRead::Bytes(bytes.clone())),
+        classify_copy(CopyRead::Bytes(bytes)),
+    ) else {
+        panic!("old observation reason must remain a trusted snapshot");
+    };
+    let record = snapshot.machine.last_error.as_ref().unwrap();
+    assert_eq!(record.kind, 5);
+    assert_eq!(&*record.text, "foreign content in owned anchor");
+    assert_eq!(
+        snapshot.validate().unwrap().last_error,
+        Some(Reason::Observation("persisted effect failure"))
+    );
 }

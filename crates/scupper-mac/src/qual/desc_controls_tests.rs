@@ -28,6 +28,7 @@ struct Fake {
     nodes: BTreeMap<String, Node>,
     last_call: Option<Evidence>,
     events: Vec<String>,
+    adapter_reads: Vec<Value>,
     journaled: BTreeSet<String>,
     refuse: bool,
     broken: bool,
@@ -106,7 +107,14 @@ impl Commands for Fake {
         }
         let out = self.stdout(args[1], args[2]);
         self.last_call = Some(evidence(args, None, &out, 0));
-        pfanchor::proposed(&self.build()?, op, 0, out.as_bytes(), pftext::ALTQ_PREAMBLE)
+        pfanchor::proposed(
+            &self.build()?,
+            op,
+            crate::platform::foreign_class(args),
+            0,
+            out.as_bytes(),
+            pftext::ALTQ_PREAMBLE,
+        )
     }
 }
 impl Io for Fake {
@@ -220,6 +228,15 @@ impl Io for Fake {
             successful: 0,
         };
         let result = pfanchor::read(&mut budget, &AnchorPath::new(root)?);
+        let successful = budget.successful;
+        self.adapter_reads.push(control_read_evidence(
+            root,
+            true,
+            &[],
+            successful,
+            after_steps,
+            &result,
+        ));
         self.expired |= self.expire_after_read;
         result
     }
@@ -275,7 +292,7 @@ fn every_class_and_empty_counterpart_use_recursive_production_read() {
         );
         assert_eq!(
             row["reads"][0]["adapter_result"],
-            format!("Err({FOREIGN:?})"),
+            super::super::contract_check::artifact_read_result(&Err(FOREIGN)),
             "assertion failed: intended foreign-content error"
         );
         assert_eq!(
@@ -297,7 +314,7 @@ fn mixed_class_removal_in_either_order_remains_foreign() {
     for read in &row["reads"].as_array().unwrap()[..3] {
         assert_eq!(
             read["adapter_result"],
-            format!("Err({FOREIGN:?})"),
+            super::super::contract_check::artifact_read_result(&Err(FOREIGN)),
             "assertion failed: surviving class must reject"
         );
     }
@@ -316,7 +333,7 @@ fn persistent_zero_address_table_is_an_object() {
     );
     assert_eq!(
         row["reads"][0]["adapter_result"],
-        format!("Err({FOREIGN:?})"),
+        super::super::contract_check::artifact_read_result(&Err(FOREIGN)),
         "assertion failed: zero-address table counted empty"
     );
 }
@@ -521,6 +538,7 @@ fn cleanup_uses_reviewed_underscore_bytes_and_retained_empty_listings() {
             pfanchor::proposed(
                 &Build::fixture(review["build"].as_str().unwrap()),
                 Operation::Rules,
+                crate::platform::ForeignClass::Filter,
                 i32::try_from(refusal["exit_code"].as_i64().unwrap()).unwrap(),
                 refusal["stdout"].as_str().unwrap().as_bytes(),
                 refusal["stderr"].as_str().unwrap().as_bytes()
@@ -791,4 +809,99 @@ fn bound_reservation_skips_before_any_setup_unless_the_whole_slot_fits() {
             assert_ne!(io.events, Vec::<String>::new());
         }
     }
+}
+
+fn assert_typed_class(class: crate::platform::ForeignClass) {
+    use crate::platform::ForeignClass;
+    for build in ["24H232", "25G332"] {
+        let mut io = Fake {
+            build: Some(build),
+            ..Fake::default()
+        };
+        let root = "sq80000/a0";
+        io.create(root);
+        let node = io.nodes.get_mut(root).unwrap();
+        match class {
+            ForeignClass::Filter => node.filter = "scrub in all\n".into(),
+            ForeignClass::Translation => node.nat = NAT.into(),
+            ForeignClass::Table => node.table = "q\n".into(),
+            ForeignClass::Dummynet => node.dn = DN.into(),
+            ForeignClass::Child => {
+                // The same populated descendant fixture produces the Child error
+                // after its filter read, with recursive review enabled in this fake.
+                io.create(&format!("{root}/c"));
+                io.nodes.get_mut(&format!("{root}/c")).unwrap().filter = PASS.into();
+            }
+        }
+        let result = Io::read(&mut io, root, None);
+        assert_eq!(result, Err(SysError::ForeignAnchorContent(class)));
+        assert_eq!(
+            super::super::contract_check::artifact_read_result(&result),
+            "Err(Failed(\"foreign content in owned anchor\"))"
+        );
+        assert_eq!(classify(&result, &Err(FOREIGN)), None);
+        assert!(super::super::contract_check::cleanup_contradicted(
+            &Ok(()),
+            &result
+        ));
+    }
+}
+
+#[test]
+fn typed_foreign_filter_from_existing_fake() {
+    assert_typed_class(crate::platform::ForeignClass::Filter);
+}
+#[test]
+fn typed_foreign_translation_from_existing_fake() {
+    assert_typed_class(crate::platform::ForeignClass::Translation);
+}
+#[test]
+fn typed_foreign_table_from_existing_fake() {
+    assert_typed_class(crate::platform::ForeignClass::Table);
+}
+#[test]
+fn typed_foreign_dummynet_from_existing_fake() {
+    assert_typed_class(crate::platform::ForeignClass::Dummynet);
+}
+#[test]
+fn typed_foreign_child_from_existing_fake() {
+    assert_typed_class(crate::platform::ForeignClass::Child);
+}
+
+#[test]
+fn control_read_and_class_check_independently_preserve_foreign_artifact_spelling() {
+    let mut io = Fake::default();
+    let root = "sq80000/a0";
+    io.create(root);
+    io.nodes.get_mut(root).unwrap().nat = NAT.into();
+    // Prove the fake produces the typed error before checking the two row builders.
+    assert_eq!(
+        Io::read(&mut io, root, None),
+        Err(SysError::ForeignAnchorContent(
+            crate::platform::ForeignClass::Translation
+        ))
+    );
+    io.adapter_reads.clear();
+    let mut reads = Vec::new();
+    let mut findings = Vec::new();
+    check(
+        &mut io,
+        root,
+        None,
+        &Err(FOREIGN),
+        &mut reads,
+        &mut findings,
+        "populated",
+    );
+    assert_eq!(findings, [] as [(bool, String); 0]);
+    assert_eq!(reads.len(), 1);
+    assert_eq!(io.adapter_reads.len(), 1);
+    assert_eq!(
+        io.adapter_reads[0]["adapter_result"],
+        "Err(Failed(\"foreign content in owned anchor\"))"
+    );
+    assert_eq!(
+        reads[0]["adapter_result"],
+        io.adapter_reads[0]["adapter_result"]
+    );
 }

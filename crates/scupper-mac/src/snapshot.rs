@@ -4,7 +4,7 @@ use scupper_core::mac::{
     TunnelGeneration,
     lifecycle::{Durable, ReferenceEntry, ReferenceIntent, Step},
     policy::Form,
-    verify::{Action, Context, Reason},
+    verify::{Action, Context, ForeignClass, Reason},
 };
 use serde::{
     Deserialize, Deserializer, Serialize,
@@ -949,6 +949,16 @@ impl TryFrom<&Reason> for ReasonRecord {
             Reason::AmbiguousPath => record.kind = 10,
             Reason::ToolIntegrity => record.kind = 11,
             Reason::PinnedChildUnavailable => record.kind = 12,
+            Reason::ForeignAnchorContent(class) => {
+                record.kind = 13;
+                record.argument = match class {
+                    ForeignClass::Filter => 0,
+                    ForeignClass::Translation => 1,
+                    ForeignClass::Table => 2,
+                    ForeignClass::Dummynet => 3,
+                    ForeignClass::Child => 4,
+                };
+            }
         }
         Ok(record)
     }
@@ -988,6 +998,14 @@ impl ReasonRecord {
             10 => Reason::AmbiguousPath,
             11 => Reason::ToolIntegrity,
             12 => Reason::PinnedChildUnavailable,
+            13 => Reason::ForeignAnchorContent(match self.argument {
+                0 => ForeignClass::Filter,
+                1 => ForeignClass::Translation,
+                2 => ForeignClass::Table,
+                3 => ForeignClass::Dummynet,
+                4 => ForeignClass::Child,
+                _ => return Err(SysError::Failed("journal foreign class")),
+            }),
             _ => return Err(SysError::Failed("journal reason")),
         })
     }

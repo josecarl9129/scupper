@@ -56,6 +56,11 @@ impl<P: Platform> Engine<P> {
             Err(SysError::PinnedChildUnavailable) => {
                 (Event::Failed(Reason::PinnedChildUnavailable), None, None)
             }
+            Err(SysError::ForeignAnchorContent(class)) => (
+                Event::Failed(Reason::ForeignAnchorContent(class)),
+                None,
+                None,
+            ),
             Err(SysError::Failed(reason)) => {
                 (Event::Failed(Reason::Observation(reason)), None, None)
             }

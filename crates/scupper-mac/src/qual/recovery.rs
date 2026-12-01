@@ -521,10 +521,17 @@ pub(super) fn read_anchors(
                 .violations
                 .push(format!("journaled anchor has configuration: {path}")),
             Ok(Some(names)) => result.empty_names.extend(names),
-            Err(error) if matches!(error.error, crate::platform::SysError::Failed(_)) => {
-                if error.error
-                    == crate::platform::SysError::Failed("foreign content in owned anchor")
-                {
+            Err(error)
+                if matches!(
+                    error.error,
+                    crate::platform::SysError::Failed(_)
+                        | crate::platform::SysError::ForeignAnchorContent(_)
+                ) =>
+            {
+                if matches!(
+                    error.error,
+                    crate::platform::SysError::ForeignAnchorContent(_)
+                ) {
                     result.violations.push(format!(
                         "journaled anchor has configuration: {path}: {error}"
                     ));
@@ -654,7 +661,7 @@ mod anchor_read_tests {
         use crate::platform::SysError;
         let result = super::read_anchors(["scupper-qual/children".into()], |_| {
             Err(super::AnchorReadError {
-                error: SysError::Failed("foreign content in owned anchor"),
+                error: SysError::ForeignAnchorContent(crate::platform::ForeignClass::Filter),
                 detail: "pfctl -a scupper-qual/children/X/_1 -sr: foreign content in owned anchor"
                     .into(),
             })

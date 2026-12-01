@@ -8,9 +8,34 @@ use super::{
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Configuration class found in the helper's owned pf anchor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ForeignClass {
+    /// Filter rules or references.
+    #[error("filter")]
+    Filter,
+    /// NAT or redirect rules.
+    #[error("translation")]
+    Translation,
+    /// Table objects, including empty persistent tables.
+    #[error("table")]
+    Table,
+    /// Dummynet rules.
+    #[error("dummynet")]
+    Dummynet,
+    /// Kernel-listed or CLI-listed child anchors.
+    #[error("child")]
+    Child,
+}
+
 /// Stable, structured refusal causes. Callers persist/notify these separately.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Reason {
+    /// Foreign configuration cannot be removed by the helper's own operations.
+    #[error(
+        "foreign {0} configuration in the helper's pf anchor; the helper cannot remove it with its own operations"
+    )]
+    ForeignAnchorContent(ForeignClass),
     /// Child executable missing, unreadable or inconsistent with its pin.
     #[error("pinned child unavailable")]
     PinnedChildUnavailable,

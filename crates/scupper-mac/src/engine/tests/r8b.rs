@@ -1101,3 +1101,115 @@ fn r8c_tools_check_alone_invalidates_clean_evidence_without_a_proof() {
     assert!(matches!(e.load_emergency(), Ok(Verdict::Protected(_))));
     assert!(e.emergency_flush_started_at.unwrap() > e.emergency_proof_lost_at.unwrap());
 }
+
+#[test]
+fn r8h_foreign_error_uses_existing_last_error_record_and_clear_rules() {
+    use crate::platform::ForeignClass;
+    for class in [
+        ForeignClass::Filter,
+        ForeignClass::Translation,
+        ForeignClass::Table,
+        ForeignClass::Dummynet,
+        ForeignClass::Child,
+    ] {
+        let mut e = fresh();
+        // Reuse the existing arbitrary-error injection at the platform boundary.
+        e.platform.child_pin_error = Some(SysError::ForeignAnchorContent(class));
+        e.submit(Request {
+            id: 1,
+            kind: RequestKind::Join,
+        })
+        .unwrap();
+        drive(&mut e, 200);
+        let reason = Reason::ForeignAnchorContent(class);
+        assert_eq!(e.machine.durable().last_error, Some(reason.clone()));
+        assert_eq!(
+            e.machine.failure().unwrap().to_string(),
+            format!(
+                "foreign {class} configuration in the helper's pf anchor; the helper cannot remove it with its own operations"
+            )
+        );
+        assert_eq!(
+            e.snapshot.machine.to_core().unwrap().last_error,
+            Some(reason)
+        );
+        e.platform.child_pin_error = None;
+        drive(&mut e, 400);
+        assert_eq!(e.machine.durable().last_error, None);
+        assert!(matches!(e.status().enforcement, Verdict::Protected(_)));
+    }
+}
+
+#[test]
+fn r8h_anchor_table_error_changes_status_reason_but_preserves_transitions() {
+    use crate::platform::ForeignClass;
+    let old = Reason::Observation("foreign content in owned anchor");
+    let foreign = Reason::ForeignAnchorContent(ForeignClass::Table);
+    // Old diagnostic literals absent from the current producer pool use the
+    // existing persisted-observation fallback when converted from snapshots.
+    let persisted_old = Reason::Observation("persisted effect failure");
+    let normalize = |mut durable: scupper_core::mac::lifecycle::Durable| {
+        for reason in [
+            &mut durable.last_error,
+            &mut durable.enforcement_error,
+            &mut durable.reference_error,
+        ] {
+            if reason.as_ref() == Some(&foreign) || reason.as_ref() == Some(&persisted_old) {
+                *reason = Some(old.clone());
+            }
+        }
+        for (_, reason) in &mut durable.cleanup_errors {
+            if *reason == foreign || *reason == persisted_old {
+                *reason = old.clone();
+            }
+        }
+        durable
+    };
+    let mut previous = fresh();
+    let mut typed = fresh();
+    previous.platform.anchor_read_error = Some(SysError::Failed("foreign content in owned anchor"));
+    typed.platform.anchor_read_error = Some(SysError::ForeignAnchorContent(ForeignClass::Table));
+    for engine in [&mut previous, &mut typed] {
+        engine
+            .submit(Request {
+                id: 1,
+                kind: RequestKind::Join,
+            })
+            .unwrap();
+    }
+    let mut saw_foreign = false;
+    for iteration in 0..500 {
+        if iteration == 150 {
+            previous.platform.anchor_read_error = None;
+            typed.platform.anchor_read_error = None;
+        }
+        tick(&mut previous);
+        tick(&mut typed);
+        assert_eq!(typed.mode(), previous.mode());
+        assert_eq!(typed.machine.plan(), previous.machine.plan());
+        assert_eq!(typed.machine.pending(), previous.machine.pending());
+        assert_eq!(
+            normalize(typed.machine.durable().clone()),
+            normalize(previous.machine.durable().clone())
+        );
+        assert_eq!(
+            normalize(typed.snapshot.machine.to_core().unwrap()),
+            normalize(previous.snapshot.machine.to_core().unwrap())
+        );
+        assert_eq!(typed.platform.calls, previous.platform.calls);
+        assert_eq!(typed.request_completed(1), previous.request_completed(1));
+        let status = typed.status();
+        let old_status = previous.status();
+        if status.enforcement == Verdict::NotProtected(foreign.clone()) {
+            saw_foreign = true;
+            assert_eq!(old_status.enforcement, Verdict::NotProtected(old.clone()));
+            assert_eq!(status.text, format!("not protected: {foreign}"));
+        }
+    }
+    assert!(
+        saw_foreign,
+        "anchor error must reach consumer-facing status"
+    );
+    assert!(matches!(typed.status().enforcement, Verdict::Protected(_)));
+    assert_eq!(typed.machine.failure(), None);
+}

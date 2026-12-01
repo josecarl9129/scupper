@@ -2,7 +2,7 @@
 //! Parser recognition is distinct from qualification; native callers must pass
 //! the review gate even when the candidate text parses exactly.
 use super::pftext::{self, Build};
-use crate::platform::SysError;
+use crate::platform::{ForeignClass, SysError};
 use std::collections::BTreeSet;
 
 pub(crate) const UNSUPPORTED_BUILD: SysError = SysError::Failed("unsupported pf anchor build");
@@ -135,6 +135,7 @@ fn known(build: &Build) -> bool {
 pub fn proposed(
     build: &Build,
     op: Operation,
+    class: ForeignClass,
     rc: i32,
     stdout: &[u8],
     stderr: &[u8],
@@ -219,7 +220,7 @@ pub fn proposed(
                     .any(|p| line.starts_with(p))
                     || line.contains('<'))
             {
-                return Err(SysError::Failed("foreign content in owned anchor"));
+                return Err(SysError::ForeignAnchorContent(ForeignClass::Filter));
             }
             if op == Operation::HarnessFilter && line.starts_with("anchor ") {
                 scupper_core::mac::parse::pf_rules(&format!("{line}\n"))
@@ -249,7 +250,7 @@ pub fn proposed(
         }
     }
     if matches!(op, Operation::Extra | Operation::DummynetShow) && !text.is_empty() {
-        return Err(SysError::Failed("foreign content in owned anchor"));
+        return Err(SysError::ForeignAnchorContent(class));
     }
     Ok(Text::Present(text.into()))
 }
@@ -304,6 +305,7 @@ pub(crate) fn inventory_at<'a>(text: &'a str, parent: &str) -> Result<BTreeSet<&
 pub fn qualified(
     build: &Build,
     op: Operation,
+    class: ForeignClass,
     rc: i32,
     out: &[u8],
     err: &[u8],
@@ -311,7 +313,7 @@ pub fn qualified(
     if op == Operation::HarnessFilter {
         return Err(SysError::Unknown);
     }
-    let result = proposed(build, op, rc, out, err)?;
+    let result = proposed(build, op, class, rc, out, err)?;
     if !reviewed(build) {
         return Err(UNREVIEWED);
     }
@@ -465,10 +467,12 @@ fn empty_classes(
             };
             agree(&text, path, children)?;
             if !recursive && !children.is_empty() {
-                return Err(SysError::Failed("foreign content in owned anchor"));
+                return Err(SysError::ForeignAnchorContent(ForeignClass::Child));
             }
         } else if extra != Text::Present(String::new()) {
-            return Err(SysError::Failed("foreign content in owned anchor"));
+            return Err(SysError::ForeignAnchorContent(
+                crate::platform::foreign_class(&[flag]),
+            ));
         }
     }
     for child in children {
@@ -482,7 +486,7 @@ fn empty_classes(
         let descendants = census(io, &child)?.ok_or(SysError::Unknown)?;
         if io.call(Operation::Filter, &["-a", &child, "-sr"], &[])? != Text::Present(String::new())
         {
-            return Err(SysError::Failed("foreign content in owned anchor"));
+            return Err(SysError::ForeignAnchorContent(ForeignClass::Child));
         }
         empty_classes(io, &child, depth + 1, count, recursive, &descendants)?;
     }
