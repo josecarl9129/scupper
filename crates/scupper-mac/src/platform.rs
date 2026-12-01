@@ -81,6 +81,9 @@ mod image_tests;
 #[cfg(feature = "testing")]
 pub mod tests;
 
+/// Production foreground child pin, shared by adapters and qualification staging.
+pub const DEFAULT_CHILD_PATH: &str = "/opt/scupper/wireguard-go";
+
 /// Confirmed reference-free enable outcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PfEnable {
@@ -385,6 +388,9 @@ pub enum SafetyEvent {
 /// A `proc_pidpath` failure alone proves no exit.
 #[allow(clippy::missing_errors_doc)] // Each method states its uncertainty contract.
 pub trait Platform {
+    /// THE single source for tunnel spawning, pin checks and owned/orphan classification.
+    fn child_path(&self) -> &Path;
+
     /// Qualification/test trace of verification kind and result offered for publication.
     #[cfg(any(test, feature = "qualification"))]
     fn trace_verification(
@@ -931,9 +937,7 @@ fn sweep_matching(
                     |proc| {
                         Sweep::Incomplete(ProcessError {
                             pid: Some(proc.pid),
-                            error: SysError::Failed(
-                                "previous helper unknown: process ownership undecidable",
-                            ),
+                            error: SysError::Failed("process ownership undecidable"),
                         })
                     },
                 );
@@ -989,6 +993,13 @@ fn sweep_matching(
         p.pause(Duration::from_millis(50), d);
     }
 }
+fn unexpected_child(proc: &ProcInfo, child_path: &Path) -> bool {
+    child_path != Path::new(DEFAULT_CHILD_PATH)
+        && proc.state != ProcState::Zombie
+        && (proc.path.as_deref() == Some(Path::new(DEFAULT_CHILD_PATH))
+            || proc.path.is_none() && proc.name.as_deref() == Some("wireguard-go"))
+}
+
 fn pinned_identities(
     p: &mut impl Platform,
     paths: &[&Path],
@@ -1124,7 +1135,15 @@ pub fn sweep_with_history(
         overall,
         false,
         history,
-        |_, _, owned| owned.then_some(Target::Process),
+        |proc, _, owned| {
+            if owned {
+                Some(Target::Process)
+            } else if unexpected_child(proc, pinned_path) {
+                Some(Target::Ambiguous)
+            } else {
+                None
+            }
+        },
     )
 }
 /// Trust in the previous helper, independent of whether a snapshot is initial.
@@ -1286,6 +1305,9 @@ fn start_fence_inner(
             }
             if proc.ppid == 1 && owned && start_key(proc.start) < start_key(own.start) {
                 return Some(Target::Process);
+            }
+            if !owned && unexpected_child(proc, child_path) {
+                return Some(Target::Ambiguous);
             }
             if previous == PreviousHelper::Unknown
                 && !owned

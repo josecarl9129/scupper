@@ -1,7 +1,7 @@
 //! Independent bounded safety path: no reducer completion is required.
 use super::{
-    CHILD_PATH, Clock, Deadline, Engine, Enumeration, Event, Fence, PINNED_TOOLS, Path, Platform,
-    StartFence, Step, Sweep, SysError, Verdict, platform, verify,
+    Clock, Deadline, Engine, Enumeration, Event, Fence, PINNED_TOOLS, Path, Platform, StartFence,
+    Step, Sweep, SysError, Verdict, platform, verify,
 };
 use scupper_core::mac::{
     parse, policy,
@@ -10,6 +10,11 @@ use scupper_core::mac::{
 
 impl<P: Platform> Engine<P> {
     pub(super) fn invalidate_blocking(&mut self, event: &Event) {
+        if matches!(event, Event::InvalidateObservations { .. })
+            && (self.emergency_loaded || self.mode == super::Mode::Stuck || self.in_emergency_step)
+        {
+            self.invalidate_emergency_proof();
+        }
         if matches!(
             event,
             Event::Completed(Step::RemoveAnchor | Step::ClearIntent)
@@ -22,8 +27,12 @@ impl<P: Platform> Engine<P> {
                     "anchor readback mismatch" | "anchor missing on readback"
                 ))
         ) {
-            self.verified_enforcement = false;
-            self.emergency_proof = None;
+            if self.emergency_loaded {
+                self.lose_emergency_proof();
+            } else {
+                self.verified_enforcement = false;
+                self.emergency_proof = None;
+            }
         }
     }
 
@@ -61,11 +70,12 @@ impl<P: Platform> Engine<P> {
         if self.start_fence != StartFence::Closed {
             let tools: Vec<_> = PINNED_TOOLS.iter().map(Path::new).collect();
             let overall = self.emergency_drain_deadline();
+            let child_path = self.platform.child_path().to_owned();
             self.start_fence = platform::poll_start_fence_with_history(
                 &mut self.platform,
                 self.previous_helper.clone(),
                 &tools,
-                Path::new(CHILD_PATH),
+                &child_path,
                 &[],
                 &self.snapshot.image_history,
                 &self.timings,
@@ -182,16 +192,21 @@ impl<P: Platform> Engine<P> {
         let verified = if self.emergency_pfctl_capacity().is_ok() {
             let d = self.deadline();
             match self.platform.read_anchor(d) {
-                Ok(Some(text)) => self.guarded_lockdown_matches(&text),
-                Ok(None) | Err(_) => false,
+                Ok(text) => {
+                    self.observe_flush_policy(text.as_deref());
+                    text.is_some_and(|text| self.guarded_lockdown_matches(&text))
+                }
+                Err(_) => false,
             }
         } else {
             false
         };
         if !verified {
             self.emergency_guard_reload_pending = true;
-            self.emergency_guard_flush_pending = true;
-            self.emergency_frame_disturbed = true;
+            if !self.emergency_frame_disturbed {
+                self.emergency_frame_disturbed = true;
+                self.lose_emergency_proof();
+            }
         }
         let now = self.platform.now();
         let reload_at = self.emergency_guard_next_reload.max(
@@ -207,10 +222,12 @@ impl<P: Platform> Engine<P> {
             if self.platform.check_pfctl(d).is_ok() && self.emergency_pfctl_capacity().is_ok() {
                 // A failed load may still have changed policy. It also needs
                 // a flush, and neither failure can clear the repair latch.
-                self.emergency_guard_flush_pending = true;
                 self.emergency_frame_disturbed = true;
                 let d = self.deadline();
                 let loaded = self.platform.load_anchor(&policy::render_lockdown(), d);
+                if loaded.is_err() {
+                    self.reset_emergency_flush();
+                }
                 self.emergency_last_load_at = Some(self.platform.now());
                 if loaded.is_ok() && self.capture_guarded_lockdown() {
                     self.emergency_guard_reload_pending = false;
@@ -221,28 +238,22 @@ impl<P: Platform> Engine<P> {
             let d = self.deadline();
             if self.platform.pf_info(d) != platform::PfInfo::Enabled {
                 self.anonymous_enable_confirmed = false;
-                self.emergency_guard_flush_pending = true;
                 self.emergency_frame_disturbed = true;
-                self.reset_emergency_flush();
+                self.lose_emergency_proof();
                 self.emergency_needs_reference = true;
                 let _ = self.enable_guarded_anonymous();
             }
         }
+        self.refresh_emergency_flush();
         // Flush once, after all policy/enable repairs in this slice. This is
         // containment only: it never establishes outer clean-state evidence.
-        if self.emergency_guard_flush_pending
-            && self.platform.now() >= self.emergency_guard_next_flush
-            && self.emergency_pfctl_capacity().is_ok()
-        {
-            self.emergency_guard_next_flush = self.platform.now().saturating_add(1);
-            let d = self.deadline();
-            if self.platform.flush_states(d).is_ok() {
-                self.emergency_guard_flush_pending = false;
-            }
+        if self.state_flush_pending && self.emergency_pfctl_capacity().is_ok() {
+            let _ = self.flush_pending_states();
         }
     }
 
     pub(super) fn prepare_anonymous_enable(&mut self) -> Result<(), SysError> {
+        self.reset_emergency_flush();
         if !self.containment_allowed() {
             return Err(SysError::Failed("containment revoked"));
         }
@@ -299,30 +310,8 @@ impl<P: Platform> Engine<P> {
         verify::verify_lockdown_policy(&observations, &expected, &Clock(self.platform.now()))
             .map_err(|_| SysError::Failed("blocking policy unavailable"))?;
         // Pass states from the disabled interval must not survive enablement.
-        let now = self.platform.now();
-        let guarded = self.in_emergency_step;
-        let next_flush = if guarded {
-            self.emergency_guard_next_flush
-        } else {
-            self.emergency_next_flush
-        };
-        if now < next_flush {
-            return Err(SysError::Failed("pre-enable flush pending"));
-        }
         self.emergency_pfctl_capacity()?;
-        let d = self.deadline();
-        let flushed = self.platform.flush_states(d);
-        if guarded {
-            self.emergency_guard_next_flush = self.platform.now().saturating_add(1);
-            self.emergency_guard_flush_pending = flushed.is_err();
-        } else if flushed.is_err() {
-            self.emergency_next_flush = self
-                .platform
-                .now()
-                .saturating_add(self.emergency_flush_delay);
-            self.emergency_flush_delay = self.emergency_flush_delay.saturating_mul(2).min(60);
-        }
-        flushed
+        self.flush_pending_states()
     }
 
     fn enable_guarded_anonymous(&mut self) -> Result<(), SysError> {
@@ -351,6 +340,9 @@ impl<P: Platform> Engine<P> {
             let d = self.deadline();
             reads.push(self.platform.read_anchor(d));
         }
+        if let Ok(text) = &reads[1] {
+            self.observe_flush_policy(text.as_deref());
+        }
         self.emergency_readback = match (&reads[0], &reads[1]) {
             (Ok(Some(first)), Ok(Some(second)))
                 if first == second && self.guarded_lockdown_matches(second) =>
@@ -359,15 +351,16 @@ impl<P: Platform> Engine<P> {
             }
             _ => None,
         };
+        if self.emergency_readback.is_none() && !self.emergency_frame_disturbed {
+            self.invalidate_emergency_proof();
+        }
         self.emergency_readback.is_some()
     }
 
     pub(super) fn reset_emergency_frame(&mut self) {
         self.emergency_frame_disturbed = false;
         self.emergency_guard_reload_pending = false;
-        self.emergency_guard_flush_pending = false;
         self.emergency_guard_next_reload = self.platform.now();
-        self.emergency_guard_next_flush = self.platform.now();
     }
 
     pub(super) fn run_emergency(&mut self) {
@@ -415,14 +408,12 @@ impl<P: Platform> Engine<P> {
                     self.reset_emergency_flush();
                 }
                 if !cheap.pf_enabled || !cheap.anchor_present {
-                    self.verified_enforcement = false;
-                    self.emergency_proof = None;
+                    self.lose_emergency_proof();
                 }
             }
             if self.verified_enforcement {
                 if self.emergency_anchor_drifted() {
-                    self.verified_enforcement = false;
-                    self.emergency_proof = None;
+                    self.lose_emergency_proof();
                 }
                 if self.verified_enforcement && self.platform.now() >= self.next_full {
                     self.next_full = self.platform.now().saturating_add(self.timings.full_walk);
@@ -436,13 +427,16 @@ impl<P: Platform> Engine<P> {
                     .last_fresh_proof_at
                     .is_none_or(|at| self.platform.now().saturating_sub(at) > self.timings.max_age)
             {
-                self.verified_enforcement = false;
+                self.lose_emergency_proof();
             }
-            if !self.verified_enforcement {
+            if self.verified_enforcement && !self.emergency_loaded && self.state_flush_pending {
+                self.retry_pending_state_flush();
+            }
+            if !self.verified_enforcement || self.emergency_loaded && self.emergency_proof.is_none()
+            {
                 self.emergency_proof = None;
                 if let Ok(Verdict::Protected(proof)) = self.load_emergency() {
                     self.last_fresh_proof_at = Some(proof.verified_at());
-                    self.emergency_flush_delay = 1;
                     self.emergency_proof = Some(proof);
                     self.verified_enforcement = true;
                     self.next_full = self.platform.now().saturating_add(self.timings.full_walk);
@@ -454,8 +448,7 @@ impl<P: Platform> Engine<P> {
             // this incarnation's current policy proof until expiry or loss;
             // publication still masks it while the general fence is open.
             if !self.storage_proof_exemption(now) {
-                self.verified_enforcement = false;
-                self.emergency_proof = None;
+                self.lose_emergency_proof();
             }
         }
         // Cadence is anchored before drainage, not one second after it.
@@ -486,14 +479,16 @@ impl<P: Platform> Engine<P> {
             }
             // An unavailable observation preserves the proof only until max_age.
             Ok(None) => true,
-            Err(_) => false,
+            Err(_) => {
+                self.invalidate_emergency_proof();
+                false
+            }
         }
     }
 
     fn reverify_emergency(&mut self) {
         if self.platform.firewall_qualification().is_none() {
-            self.verified_enforcement = false;
-            self.emergency_proof = None;
+            self.lose_emergency_proof();
             return;
         }
         let verdict = if self.emergency_baseline.is_some() {
@@ -516,9 +511,10 @@ impl<P: Platform> Engine<P> {
                 ) =>
             {
                 self.last_fresh_proof_at = Some(proof.verified_at());
-                self.emergency_flush_delay = 1;
                 self.emergency_proof = Some(proof);
             }
+            // Any gap in the clean-state proof needs a flush that begins
+            // after the gap before protection can be published again.
             Ok(
                 Verdict::Repair(Action::EnableAndRejoin | Action::Rejoin)
                 | Verdict::NotProtected(
@@ -529,15 +525,8 @@ impl<P: Platform> Engine<P> {
                     | Reason::Unsupported(_)
                     | Reason::ToolIntegrity,
                 ),
-            ) => {
-                self.verified_enforcement = false;
-                self.emergency_proof = None;
-            }
-            // Unknown, collection errors, and tunnel-only repairs neither
-            // revoke an installed kill switch nor renew a proof.
-            _ => {
-                self.emergency_proof = None;
-            }
+            ) => self.lose_emergency_proof(),
+            _ => self.invalidate_emergency_proof(),
         }
     }
 
@@ -571,12 +560,36 @@ impl<P: Platform> Engine<P> {
         if !self.containment_allowed() {
             return Err(SysError::Failed("containment revoked"));
         }
+        if (self.verified_enforcement || self.emergency_proof.is_some())
+            && self
+                .last_fresh_proof_at
+                .is_some_and(|at| self.platform.now().saturating_sub(at) > self.timings.max_age)
+        {
+            self.lose_emergency_proof();
+        }
         let was_in_step = self.in_emergency_step;
         if !was_in_step {
             self.reset_emergency_frame();
         }
         self.in_emergency_step |= self.emergency_frame_needs_guard();
+        if !self.emergency_loaded {
+            self.reset_emergency_flush();
+        }
+        self.refresh_emergency_flush();
+        let flush_before = self.state_flush_attempts;
         let result = self.load_emergency_inner();
+        if self.state_flush_pending
+            && !matches!(result, Err(SysError::Failed("own pfctl child limit")))
+            && self.state_flush_attempts == flush_before
+            && self.emergency_last_load_at.is_some()
+            && self.platform.now() >= self.emergency_next_flush
+            && self.emergency_pfctl_capacity().is_ok()
+        {
+            let d = self.deadline();
+            if self.platform.check_pfctl(d).is_ok() {
+                let _ = self.flush_pending_states();
+            }
+        }
         self.in_emergency_step = was_in_step;
         result
     }
@@ -591,6 +604,7 @@ impl<P: Platform> Engine<P> {
             self.platform.check_tools(d)
         };
         if let Err(error) = integrity {
+            self.invalidate_emergency_proof();
             // Other tools can prevent a proof, but only pfctl integrity gates
             // containment. Keep the all-tools failure for the caller's verdict.
             self.emergency_pfctl_capacity()?;
@@ -619,6 +633,15 @@ impl<P: Platform> Engine<P> {
         } else {
             Err(SysError::Unknown)
         };
+        if let Ok(text) = &readback {
+            self.observe_flush_policy(text.as_deref());
+        }
+        if self.emergency_loaded
+            && !matches!(&readback,
+            Ok(Some(text)) if parse::pf_rules(text).is_ok())
+        {
+            self.invalidate_emergency_proof();
+        }
         if matches!(readback, Ok(None)) {
             self.reset_reload_after_absence();
         }
@@ -653,18 +676,11 @@ impl<P: Platform> Engine<P> {
                 self.emergency_reload_delay = self.emergency_reload_delay.saturating_mul(2).min(60);
             }
             if let Err(error) = loaded {
+                self.reset_emergency_flush();
                 // A failed policy load still reaches enablement. Reserve a
                 // counted reference when possible; otherwise use containment.
                 let _ = self.enable_emergency_pf();
                 return Err(error);
-            }
-            if self.emergency_loaded {
-                // Reload closes a possible foreign-policy gap. Flush now, but
-                // preserve D3 so persistent observation drift cannot reset it.
-                self.emergency_states_clean_at = None;
-                self.emergency_next_flush = self.platform.now();
-            } else {
-                self.reset_emergency_flush();
             }
             self.emergency_loaded = true;
             self.emergency_anchor_absent = false;
@@ -688,10 +704,8 @@ impl<P: Platform> Engine<P> {
             self.reset_reload_after_absence();
             self.emergency_readback = None;
             self.emergency_baseline = None;
-            self.emergency_proof = None;
-            self.verified_enforcement = false;
+            self.lose_emergency_proof();
             baseline = None;
-            self.reset_emergency_flush();
         }
         if enabled == Ok(true) && self.emergency_states_clean_at.is_some() {
             self.reset_emergency_flush();
@@ -700,11 +714,13 @@ impl<P: Platform> Engine<P> {
         // Read enabled status again before verification and the state-only flush.
         let d = self.deadline();
         let pf_enabled = self.platform.pf_info(d) == platform::PfInfo::Enabled;
-        if pf_enabled && self.emergency_states_clean_at.is_none() && self.emergency_flush_delay == 1
-        {
+        if pf_enabled && self.emergency_states_clean_at.is_none() && !self.state_flush_pending {
             // The pre-enable flush must not postpone the first post-fence proof.
             // Guarded/pre-fence containment never grants outer clean evidence.
             self.reset_emergency_flush();
+            if let Some(at) = self.state_flush_last_success_at {
+                self.emergency_next_flush = at.saturating_add(self.timings.state_flush_retry_cap);
+            }
         }
         if let (Some(baseline), Some(_)) = (baseline.clone(), qualification.as_ref()) {
             self.emergency_baseline = Some((baseline, self.platform.now()));
@@ -713,17 +729,15 @@ impl<P: Platform> Engine<P> {
                 .report_safety(platform::SafetyEvent::LocklessVerdict(Box::new(verdict)));
             self.emergency_baseline = None;
         }
-        if self.platform.now() >= self.emergency_next_flush {
-            let d = self.deadline();
+        if self.state_flush_pending {
             self.emergency_pfctl_capacity()?;
-            let flushed = self.platform.flush_states(d);
-            self.emergency_next_flush = self
-                .platform
-                .now()
-                .saturating_add(self.emergency_flush_delay);
-            self.emergency_flush_delay = self.emergency_flush_delay.saturating_mul(2).min(60);
-            flushed?;
-            self.emergency_states_clean_at = Some(self.platform.now());
+            self.flush_pending_states()?;
+            if self.emergency_flush_started_at.is_some_and(|started| {
+                self.emergency_proof_lost_at
+                    .is_none_or(|lost_at| started > lost_at)
+            }) {
+                self.emergency_states_clean_at = Some(self.platform.now());
+            }
         }
         enabled?;
         if qualification.is_none() {
@@ -747,10 +761,20 @@ impl<P: Platform> Engine<P> {
         let first = self.platform.read_anchor(d);
         let d = self.deadline();
         let second = self.platform.read_anchor(d);
+        if let Ok(text) = &second {
+            self.observe_flush_policy(text.as_deref());
+        }
         self.emergency_readback = match (&first, &second) {
             (Ok(Some(first)), Ok(Some(second))) if first == second => Some(first.clone()),
             _ => None,
         };
+        if self
+            .emergency_readback
+            .as_ref()
+            .is_none_or(|text| parse::pf_rules(text).is_err())
+        {
+            self.invalidate_emergency_proof();
+        }
         if matches!((&first, &second), (Ok(Some(a)), Ok(Some(b))) if a != b)
             || matches!(first, Ok(None))
             || matches!(second, Ok(None))
@@ -771,10 +795,169 @@ impl<P: Platform> Engine<P> {
             .map_or_else(|| self.platform.now(), |at| at.saturating_add(1));
     }
 
+    // A successful containment flush cannot cover states created during a
+    // later unobserved interval. Keep the standing refresh on the shared gate.
+    fn refresh_emergency_flush(&mut self) {
+        if !self.state_flush_pending
+            && self.state_flush_last_success_at.is_some_and(|at| {
+                self.platform.now() >= at.saturating_add(self.timings.state_flush_retry_cap)
+            })
+        {
+            self.reset_emergency_flush();
+        }
+    }
+
+    pub(super) fn lose_emergency_proof(&mut self) {
+        self.emergency_recovery_flush_used = false;
+        self.invalidate_emergency_proof();
+        self.reset_emergency_flush();
+        self.verified_enforcement = false;
+        if !self.state_flush_retrying {
+            self.emergency_next_flush = self.platform.now();
+        }
+    }
+
+    /// Observation loss invalidates evidence even before the first proof exists.
+    fn invalidate_emergency_proof(&mut self) {
+        let had_evidence = self.emergency_frame_disturbed
+            || self.emergency_proof.is_some()
+            || self.emergency_proof_lost_at.is_none() && self.verified_enforcement;
+        let pending = self.state_flush_pending;
+        self.emergency_evidence_order = self.emergency_evidence_order.saturating_add(1);
+        self.emergency_proof_lost_at = Some((self.platform.now(), self.emergency_evidence_order));
+        self.emergency_observation_gap = true;
+        self.emergency_proof = None;
+        // Joined verification does not consume emergency clean-state evidence.
+        // Loading Lockdown raises its own debt; an active guard already owns it.
+        if !self.emergency_loaded && !self.in_emergency_step {
+            self.emergency_states_clean_at = None;
+            return;
+        }
+        self.reset_emergency_flush();
+        if !pending
+            && (!had_evidence || self.emergency_recovery_flush_used)
+            && let Some(at) = self.state_flush_last_success_at
+        {
+            // Repeated outage observations retain the standing shared gate.
+            self.emergency_next_flush = at.saturating_add(self.timings.state_flush_retry_cap);
+        }
+    }
+
+    fn schedule_recovered_emergency_flush(&mut self) {
+        self.reset_emergency_flush();
+        if !self.state_flush_retrying
+            && let Some(at) = self.state_flush_last_success_at
+        {
+            // Permit one prompt recovery attempt on the last successful gate.
+            // Repeated healthy/failed collections cannot renew that allowance,
+            // including when they briefly restore a proof between losses.
+            // A guard's post-loss flush cannot grant outer clean evidence,
+            // but must still permit the first outer proof at its shared gate.
+            let post_loss_flush = self.emergency_flush_started_at.is_some_and(|started| {
+                self.emergency_proof_lost_at
+                    .is_none_or(|lost_at| started > lost_at)
+            });
+            let delay = if self.emergency_recovery_flush_used && !post_loss_flush {
+                self.timings.state_flush_retry_cap
+            } else {
+                0
+            };
+            self.emergency_next_flush = at.saturating_add(delay);
+            self.emergency_recovery_flush_used = true;
+        }
+    }
+
+    /// Raise an obligation without disturbing any unresolved retry schedule.
     pub(super) fn reset_emergency_flush(&mut self) {
         self.emergency_states_clean_at = None;
+        if !self.state_flush_pending {
+            self.state_flush_blocked = false;
+            self.state_flush_pending = true;
+            self.emergency_next_flush = self.platform.now();
+            self.emergency_flush_delay = self.timings.state_flush_retry_base;
+        }
+    }
+
+    /// Incomplete reads and repeated identical observations never reset retries.
+    pub(super) fn observe_flush_policy(&mut self, text: Option<&str>) {
+        if text.is_some_and(|text| parse::pf_rules(text).is_err()) {
+            return;
+        }
+        let observed = super::ObservedPolicy::from(text);
+        if self
+            .flush_observed_anchor
+            .as_ref()
+            .is_some_and(|old| *old != observed)
+        {
+            self.confirmed_flush_policy_change();
+        }
+        self.flush_observed_anchor = Some(observed);
+    }
+
+    /// Only a change between confirmed normalized readbacks resets retries.
+    fn confirmed_flush_policy_change(&mut self) {
+        self.emergency_recovery_flush_used = false;
+        self.invalidate_emergency_proof();
         self.emergency_next_flush = self.platform.now();
-        self.emergency_flush_delay = 1;
+        self.emergency_flush_delay = self.timings.state_flush_retry_base;
+    }
+
+    /// A healthy reducer or a long core backoff cannot strand existing debt.
+    pub(super) fn retry_pending_state_flush(&mut self) {
+        if !self.state_flush_pending
+            || self.machine.pending() == Some(Step::FlushStates)
+            || self.platform.now() < self.emergency_next_flush
+            || !self.containment_allowed()
+        {
+            return;
+        }
+        self.state_flush_blocked = false;
+        if self.emergency_pfctl_capacity().is_ok() {
+            let d = self.deadline();
+            if self.platform.check_pfctl(d).is_err() {
+                self.state_flush_blocked = true;
+            } else if self.flush_pending_states().is_ok() {
+                let now = self.platform.now();
+                self.next_full = now;
+                self.next_flush = now.saturating_add(self.timings.state_flush);
+            }
+        } else {
+            self.state_flush_blocked = true;
+        }
+    }
+
+    /// Every global flush goes through this one schedule. Calls are synchronous:
+    /// Ok discharges all obligations raised before this call began.
+    pub(super) fn flush_pending_states(&mut self) -> Result<(), SysError> {
+        if !self.state_flush_pending {
+            return Ok(());
+        }
+        let started = self.platform.now();
+        if started < self.emergency_next_flush {
+            return Err(SysError::Unknown);
+        }
+        self.emergency_evidence_order = self.emergency_evidence_order.saturating_add(1);
+        let flush_start = (started, self.emergency_evidence_order);
+        let d = self.deadline();
+        self.state_flush_attempts = self.state_flush_attempts.saturating_add(1);
+        let result = self.platform.flush_states(d);
+        if result.is_ok() {
+            self.state_flush_last_success_at = Some(started);
+            self.emergency_flush_started_at = Some(flush_start);
+            self.state_flush_pending = false;
+            self.state_flush_retrying = false;
+            self.state_flush_blocked = false;
+            self.emergency_flush_delay = self.timings.state_flush_retry_base;
+            self.emergency_next_flush = started;
+        } else {
+            self.state_flush_retrying = true;
+            self.emergency_next_flush = started.saturating_add(self.emergency_flush_delay);
+            self.emergency_flush_delay = self
+                .emergency_flush_delay
+                .saturating_mul(2)
+                .min(self.timings.state_flush_retry_cap);
+        }
+        result
     }
 
     fn verify_emergency(&mut self) -> Result<Verdict, SysError> {
@@ -790,6 +973,16 @@ impl<P: Platform> Engine<P> {
     }
 
     fn verify_emergency_with_states(&mut self, states: StateEvidence) -> Result<Verdict, SysError> {
+        let clean = self.emergency_states_clean_at.is_some()
+            && self.emergency_flush_started_at.is_some_and(|started| {
+                self.emergency_proof_lost_at
+                    .is_none_or(|lost_at| started > lost_at)
+            });
+        let states = if self.state_flush_pending || !clean {
+            StateEvidence::Unproven
+        } else {
+            states
+        };
         let (baseline, _) = self
             .emergency_baseline
             .clone()
@@ -805,17 +998,43 @@ impl<P: Platform> Engine<P> {
             max_age: self.timings.max_age,
         };
         let d = self.deadline();
-        let observations = self.platform.collect_lockdown(context, states, d)?;
-        Ok(verify::verify_lockdown(
-            &observations,
-            &expected,
-            &Clock(self.platform.now()),
-        ))
+        let observations = match self.platform.collect_lockdown(context, states, d) {
+            Ok(observations) => observations,
+            Err(error) => {
+                self.invalidate_emergency_proof();
+                return Err(error);
+            }
+        };
+        let clock = Clock(self.platform.now());
+        let verdict = verify::verify_lockdown(&observations, &expected, &clock);
+        if verify::verify_lockdown_policy(&observations, &expected, &clock).is_err()
+            || observations.step != verify::StepOutcome::Complete
+            || matches!(verdict, Verdict::Repair(_))
+            || matches!(observations.states, StateEvidence::Clean { .. })
+                && !matches!(verdict, Verdict::Protected(_))
+        {
+            self.invalidate_emergency_proof();
+        } else if self.emergency_observation_gap {
+            // The first healthy collection closes the unobserved interval. A
+            // successful flush inside that interval cannot cover its remainder.
+            self.invalidate_emergency_proof();
+            self.emergency_observation_gap = false;
+            self.schedule_recovered_emergency_flush();
+            return Ok(Verdict::Unknown { since: clock.0 });
+        } else if self.emergency_states_clean_at.is_none() && !self.state_flush_retrying {
+            self.schedule_recovered_emergency_flush();
+        }
+        if matches!(verdict, Verdict::Protected(_)) && self.last_fresh_proof_at.is_none() {
+            // Initial containment can need a post-enable flush as well. Leave
+            // the recovery allowance available after its first complete proof.
+            self.emergency_recovery_flush_used = false;
+        }
+        Ok(verdict)
     }
 }
 
 // Valid text uses exactly the verifier's normalization. Unsupported output is
 // retained byte-for-byte: stable unparseable output must not cause a load storm.
-fn normalized_readback(text: &str) -> String {
+pub(super) fn normalized_readback(text: &str) -> String {
     parse::pf_rules(text).map_or_else(|_| text.to_owned(), |rules| rules.normalized().to_owned())
 }

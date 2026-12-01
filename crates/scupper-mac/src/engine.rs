@@ -44,8 +44,6 @@ mod reference;
 #[cfg(test)]
 mod tests;
 
-/// Foreground child pin; setup qualification must verify its ownership and hash.
-pub const CHILD_PATH: &str = "/opt/scupper/wireguard-go";
 pub(crate) const PFCTL: &str = "/sbin/pfctl";
 pub(crate) const PINNED_TOOLS: [&str; 4] =
     [PFCTL, "/sbin/route", "/usr/sbin/scutil", "/sbin/ifconfig"];
@@ -228,6 +226,19 @@ impl Status {
 }
 #[derive(Clone, Copy)]
 struct Clock(u64);
+
+#[derive(Clone, PartialEq, Eq)]
+enum ObservedPolicy {
+    Absent,
+    Present(String),
+}
+impl From<Option<&str>> for ObservedPolicy {
+    fn from(text: Option<&str>) -> Self {
+        text.map_or(Self::Absent, |text| {
+            Self::Present(emergency::normalized_readback(text))
+        })
+    }
+}
 impl SleepCountingClock for Clock {
     fn now(&self) -> u64 {
         self.0
@@ -289,9 +300,13 @@ pub struct Engine<P: Platform> {
     in_emergency_step: bool,
     emergency_frame_disturbed: bool,
     emergency_guard_reload_pending: bool,
-    emergency_guard_flush_pending: bool,
+    state_flush_pending: bool,
+    state_flush_retrying: bool,
+    state_flush_blocked: bool,
+    state_flush_last_success_at: Option<u64>,
+    state_flush_attempts: u64,
+    flush_observed_anchor: Option<ObservedPolicy>,
     emergency_guard_next_reload: u64,
-    emergency_guard_next_flush: u64,
     waiting: Option<(Machine, Snapshot)>,
     unexposed_acquires: Vec<u64>,
     left_verified: bool,
@@ -322,6 +337,13 @@ pub struct Engine<P: Platform> {
     emergency_next_acquire: u64,
     emergency_acquire_delay: u64,
     emergency_states_clean_at: Option<u64>,
+    // Pair clock seconds with serialized event order to distinguish operations
+    // that start in the same second.
+    emergency_proof_lost_at: Option<(u64, u64)>,
+    emergency_observation_gap: bool,
+    emergency_recovery_flush_used: bool,
+    emergency_flush_started_at: Option<(u64, u64)>,
+    emergency_evidence_order: u64,
     emergency_next_flush: u64,
     emergency_flush_delay: u64,
     emergency_references: Vec<RefEvidence>,
@@ -501,9 +523,13 @@ impl<P: Platform> Engine<P> {
             in_emergency_step: false,
             emergency_frame_disturbed: false,
             emergency_guard_reload_pending: false,
-            emergency_guard_flush_pending: false,
+            state_flush_pending: false,
+            state_flush_retrying: false,
+            state_flush_blocked: false,
+            state_flush_last_success_at: None,
+            state_flush_attempts: 0,
+            flush_observed_anchor: None,
             emergency_guard_next_reload: now,
-            emergency_guard_next_flush: now,
             waiting: None,
             unexposed_acquires: Vec::new(),
             left_verified: false,
@@ -534,8 +560,13 @@ impl<P: Platform> Engine<P> {
             emergency_next_acquire: now,
             emergency_acquire_delay: 1,
             emergency_states_clean_at: None,
+            emergency_proof_lost_at: None,
+            emergency_observation_gap: false,
+            emergency_recovery_flush_used: false,
+            emergency_flush_started_at: None,
+            emergency_evidence_order: 0,
             emergency_next_flush: now,
-            emergency_flush_delay: 1,
+            emergency_flush_delay: timings.state_flush_retry_base,
             emergency_references: Vec::new(),
             emergency_settled: Vec::new(),
             emergency_unreserved_consumed: false,
@@ -618,11 +649,12 @@ impl<P: Platform> Engine<P> {
         let own = self.platform.incarnation();
         let tools: Vec<_> = PINNED_TOOLS.iter().map(Path::new).collect();
         let overall = Deadline(self.platform.now().saturating_add(1));
+        let child_path = self.platform.child_path().to_owned();
         self.start_fence = platform::poll_start_fence_with_history(
             &mut self.platform,
             self.previous_helper.clone(),
             &tools,
-            Path::new(CHILD_PATH),
+            &child_path,
             &[],
             &self.snapshot.image_history,
             &self.timings,
@@ -842,6 +874,10 @@ impl<P: Platform> Engine<P> {
             && !self.storage_blocked
             && self.queue.is_empty()
             && self.in_flight.is_none()
+            && (!self.state_flush_pending
+                || self.state_flush_retrying
+                || self.state_flush_blocked
+                || !self.containment_allowed())
             && (self.machine.pending().is_none()
                 || matches!(self.machine.pending(), Some(Step::Backoff { .. })))
     }
@@ -1014,6 +1050,7 @@ impl<P: Platform> Engine<P> {
                 break;
             }
             self.retry_leave();
+            self.retry_pending_state_flush();
             self.poll_monitors();
             if !self.runnable() {
                 continue;
@@ -1030,7 +1067,9 @@ impl<P: Platform> Engine<P> {
                     self.observe_only();
                     break;
                 }
-                if self.tool_blocked(step) && !self.machine.durable().leaving {
+                if step == Step::FlushStates && self.flush_retry_suppressed()
+                    || self.tool_blocked(step) && !self.machine.durable().leaving
+                {
                     self.observe_only();
                     break;
                 }
@@ -1311,7 +1350,8 @@ impl<P: Platform> Engine<P> {
         }
         self.verified_enforcement |= self.machine.blocking_verified_at(&clock)
             || matches!(self.machine.enforcement_at(&clock), Verdict::Protected(_));
-        if matches!(self.machine.enforcement_at(&Clock(self.platform.now())), Verdict::Protected(ref p) if p.kind() == Kind::Installed(Form::Joined))
+        if !self.state_flush_pending
+            && matches!(self.machine.enforcement_at(&Clock(self.platform.now())), Verdict::Protected(ref p) if p.kind() == Kind::Installed(Form::Joined))
         {
             self.finish_join_requests();
         }
@@ -1427,15 +1467,17 @@ impl<P: Platform> Engine<P> {
     }
 
     fn storage_proof_exemption(&mut self, now: u64) -> bool {
-        if !self.current_blocking_verified(now) || self.unreaped_pfctl() != 0 {
+        if self.state_flush_pending
+            || !self.current_blocking_verified(now)
+            || self.unreaped_pfctl() != 0
+        {
             return false;
         }
         let d = self.deadline();
         if let Ok(cheap) = self.platform.cheap_check(self.child.as_ref(), d)
             && (!cheap.pf_enabled || !cheap.anchor_present)
         {
-            self.verified_enforcement = false;
-            self.emergency_proof = None;
+            self.lose_emergency_proof();
             // Observe loss without recursively committing or changing the
             // snapshot whose encoded bytes are already being written. The next
             // normal reducer boundary refreshes its durable status fields.
@@ -1569,9 +1611,10 @@ impl<P: Platform> Engine<P> {
     fn confirm_sweep(&mut self) -> bool {
         let overall = self.deadline();
         let pins: Vec<_> = PINNED_TOOLS.iter().map(Path::new).collect();
+        let child_path = self.platform.child_path().to_owned();
         let swept = platform::sweep_with_history(
             &mut self.platform,
-            Path::new(CHILD_PATH),
+            &child_path,
             &[],
             &self.snapshot.image_history,
             &pins,
@@ -1582,7 +1625,13 @@ impl<P: Platform> Engine<P> {
         self.last_sweep = if ok { None } else { Some(swept) };
         ok
     }
+    fn flush_retry_suppressed(&mut self) -> bool {
+        self.state_flush_pending && self.platform.now() < self.emergency_next_flush
+    }
     fn tool_blocked(&mut self, step: Step) -> bool {
+        if step == Step::FlushStates && self.flush_retry_suppressed() {
+            return true;
+        }
         let family = tool_family(step);
         match self.platform.fence() {
             Fence::Closed => false,
@@ -1618,7 +1667,8 @@ impl<P: Platform> Engine<P> {
         .map_err(|_| SysError::Failed("policy inputs"))
     }
     fn status_emergency_verified(&self, clock: Clock, fence: &Fence) -> bool {
-        self.containment_allowed()
+        !self.state_flush_pending
+            && self.containment_allowed()
             && *fence == Fence::Closed
             && self.start_fence == StartFence::Closed
             && self.emergency_proof.as_ref().is_some_and(|p| {
@@ -1659,6 +1709,8 @@ impl<P: Platform> Engine<P> {
             Verdict::NotProtected(Reason::Observation("queue overflow"))
         } else if self.snapshot.internal_error.is_some() {
             Verdict::NotProtected(Reason::Observation("internal"))
+        } else if self.machine.durable().last_error == Some(Reason::PinnedChildUnavailable) {
+            Verdict::NotProtected(Reason::PinnedChildUnavailable)
         } else {
             match self.machine.enforcement_at(&clock) {
                 Verdict::Protected(p) if p.context() != self.machine.context() => {
@@ -1666,6 +1718,12 @@ impl<P: Platform> Engine<P> {
                 }
                 verdict => verdict,
             }
+        };
+        let enforcement = match enforcement {
+            Verdict::Protected(_) if self.state_flush_pending => {
+                Verdict::Unknown { since: clock.0 }
+            }
+            verdict => verdict,
         };
         let mut accounting = Accounting::default();
         for e in self
@@ -1724,7 +1782,8 @@ impl<P: Platform> Engine<P> {
         Status {
             enforcement,
             text,
-            blocking_verified: self.containment_allowed()
+            blocking_verified: !self.state_flush_pending
+                && self.containment_allowed()
                 && mutation_fence == Fence::Closed
                 && self.verified_enforcement
                 && !self.overflowed
@@ -1737,7 +1796,9 @@ impl<P: Platform> Engine<P> {
                             )
                     })),
             emergency_blocking_verified: self.status_emergency_verified(clock, &mutation_fence),
-            blocking_expires_at: if self.machine.blocking_verified_at(&clock) {
+            blocking_expires_at: if self.state_flush_pending {
+                None
+            } else if self.machine.blocking_verified_at(&clock) {
                 self.machine
                     .last_verified()
                     .map(|at| at.saturating_add(self.timings.max_age))
@@ -1750,7 +1811,7 @@ impl<P: Platform> Engine<P> {
             emergency_expires_at: self
                 .emergency_proof
                 .as_ref()
-                .filter(|p| p.kind() == Kind::Lockdown)
+                .filter(|p| !self.state_flush_pending && p.kind() == Kind::Lockdown)
                 .map(verify::Proof::expires_at),
             endpoint_unknown: self.snapshot.endpoint.is_none() && self.install.is_none(),
             accounting,

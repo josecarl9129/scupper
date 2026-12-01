@@ -948,6 +948,7 @@ impl TryFrom<&Reason> for ReasonRecord {
             Reason::MissingGateway => record.kind = 9,
             Reason::AmbiguousPath => record.kind = 10,
             Reason::ToolIntegrity => record.kind = 11,
+            Reason::PinnedChildUnavailable => record.kind = 12,
         }
         Ok(record)
     }
@@ -986,6 +987,7 @@ impl ReasonRecord {
             9 => Reason::MissingGateway,
             10 => Reason::AmbiguousPath,
             11 => Reason::ToolIntegrity,
+            12 => Reason::PinnedChildUnavailable,
             _ => return Err(SysError::Failed("journal reason")),
         })
     }

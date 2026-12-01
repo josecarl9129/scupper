@@ -40,9 +40,7 @@ impl<P: Platform> Engine<P> {
         let info = self.platform.pf_info(d);
         let enabled = info == PfInfo::Enabled;
         if info == PfInfo::Disabled {
-            if self.anonymous_enable_confirmed || self.emergency_states_clean_at.is_some() {
-                self.reset_emergency_flush();
-            }
+            self.lose_emergency_proof();
             self.anonymous_enable_confirmed = false;
         }
         if self.platform.boot_id().is_none() || self.mode == Mode::PersistBlocked {
@@ -295,8 +293,7 @@ impl<P: Platform> Engine<P> {
                     self.machine.enforcement_at(&super::Clock(since)),
                     super::Verdict::Protected(_)
                 );
-            self.verified_enforcement = false;
-            self.emergency_proof = None;
+            self.lose_emergency_proof();
             if had_proof {
                 self.apply(Event::InvalidateObservations { since });
             }

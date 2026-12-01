@@ -7,7 +7,7 @@ use std::{
     path::Path,
 };
 
-pub(super) const CHILD: &str = "/opt/scupper/wireguard-go";
+pub(super) const CHILD: &str = crate::platform::DEFAULT_CHILD_PATH;
 const PARENTS: [&str; 2] = ["/opt", "/opt/scupper"];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -171,7 +171,7 @@ mod tests {
     use std::os::unix::fs::symlink;
     #[test]
     fn engine_child_path_and_only_its_parents_are_pinned() {
-        assert_eq!(CHILD, crate::engine::CHILD_PATH);
+        assert_eq!(CHILD, crate::platform::DEFAULT_CHILD_PATH);
         assert_eq!(PARENTS, ["/opt", "/opt/scupper"]);
     }
     #[test]

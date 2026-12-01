@@ -493,8 +493,9 @@ fn engine(out: &Path, name: &str, join: bool) -> Result<Engine<NativePlatform>> 
     }
     let mut p = platform(out, &root, child)?;
     // Exercise the exact engine child-pin path through both identity methods.
-    let executable = p.executable_id(Path::new(crate::engine::CHILD_PATH), deadline());
-    let image = p.image_uuid(Path::new(crate::engine::CHILD_PATH), deadline());
+    let child_path = p.child_path().to_owned();
+    let executable = p.executable_id(&child_path, deadline());
+    let image = p.image_uuid(&child_path, deadline());
     write_json(
         out,
         &format!("{name}-child-pin.json"),
@@ -596,12 +597,13 @@ fn e2e_scenarios(out: &Path, r: &mut CaseResult) -> Result<()> {
     let own = left.platform_mut().incarnation();
     let copies = snapshot_pair(left.platform_mut())?;
     let committed = copies.iter().all(|s| s.helper.as_ref() == Some(&own));
+    let child_path = left.platform().child_path().to_owned();
     let census = left.platform_mut().processes(deadline());
     let complete = match &census {
         Enumeration::Complete(procs) => !procs.iter().any(|p| {
             p.pid != own.pid
                 && (p.pgid == own.pgid
-                    || p.path.as_deref() == Some(Path::new(crate::engine::CHILD_PATH))
+                    || p.path.as_deref() == Some(child_path.as_path())
                     || crate::engine::PINNED_TOOLS
                         .iter()
                         .any(|pin| p.path.as_deref() == Some(Path::new(pin))))

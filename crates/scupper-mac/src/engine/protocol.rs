@@ -1,9 +1,9 @@
 //! Persistence retry, connectivity verification and the fixed internal-error exit.
 use super::{
-    CHILD_PATH, Class, Clock, Durable, DurableRecord, Engine, Enumeration, Event, Fence, Mode,
-    Outcome, Path, Platform, QueueEvent, Reason, ReferenceEntry, ReferenceIntent,
-    ReferenceSettlement, Request, RequestKind, RequestRecord, StartFence, Step, SysError, VecDeque,
-    execute, platform, reference_keys, snapshot, step_class,
+    Class, Clock, Durable, DurableRecord, Engine, Enumeration, Event, Fence, Mode, Outcome, Path,
+    Platform, QueueEvent, Reason, ReferenceEntry, ReferenceIntent, ReferenceSettlement, Request,
+    RequestKind, RequestRecord, StartFence, Step, SysError, VecDeque, execute, platform,
+    reference_keys, snapshot, step_class,
 };
 use crate::{platform::ConfigKey, snapshot::InternalError};
 
@@ -392,7 +392,8 @@ impl<P: Platform> Engine<P> {
         }
         self.leave_item = Some("owned process");
         let d = self.deadline();
-        let pin = self.platform.executable_id(Path::new(CHILD_PATH), d).ok();
+        let child_path = self.platform.child_path().to_owned();
+        let pin = self.platform.executable_id(&child_path, d).ok();
         let d = self.deadline();
         let Enumeration::Complete(processes) = self.platform.processes(d) else {
             return Err(SysError::Failed("owned process inventory"));
@@ -401,7 +402,7 @@ impl<P: Platform> Engine<P> {
         let pin_uuids: Option<Vec<_>> = super::PINNED_TOOLS
             .iter()
             .map(Path::new)
-            .chain(std::iter::once(Path::new(CHILD_PATH)))
+            .chain(std::iter::once(child_path.as_path()))
             .map(|path| {
                 let d = self.deadline();
                 self.platform.image_uuid(path, d).ok()
@@ -409,7 +410,7 @@ impl<P: Platform> Engine<P> {
             .collect();
         let boot = self.platform.boot_id();
         let owned = |proc: &platform::ProcInfo| {
-            proc.path.as_deref() == Some(Path::new(CHILD_PATH))
+            proc.path.as_deref() == Some(child_path.as_path())
                 || pin.is_some() && proc.exe == pin
                 || self
                     .platform

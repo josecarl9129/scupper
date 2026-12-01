@@ -1,6 +1,7 @@
 //! Negative-only UUID evidence must never weaken existing ownership rules.
+use super::DEFAULT_CHILD_PATH as CHILD_PATH;
 use super::*;
-use fake::{CHILD_PATH, Call, FakePlatform};
+use fake::{Call, FakePlatform};
 
 fn fixture() -> Result<(FakePlatform, ImageHistory), SysError> {
     let mut p = FakePlatform::new()?;

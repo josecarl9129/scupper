@@ -490,9 +490,9 @@ mod fake_contracts {
     use super::*;
     use crate::{
         platform::{
-            Collection, Commit, ConfigKey, ExeId, PfInfo, ProcInfo, ProcState, ProcessError,
-            Setting, StartFence, Sweep, Timings,
-            fake::{CHILD_PATH, Call, CopyState, FakePlatform, Fault, Mutation},
+            Collection, Commit, ConfigKey, DEFAULT_CHILD_PATH as CHILD_PATH, ExeId, PfInfo,
+            ProcInfo, ProcState, ProcessError, Setting, StartFence, Sweep, Timings,
+            fake::{Call, CopyState, FakePlatform, Fault, Mutation},
         },
         snapshot::{self, CopyClass, HelperIncarnation, Snapshot, StartDecision, StartTime},
     };
@@ -3239,7 +3239,7 @@ mod fake_contracts {
                 Sweep::Incomplete(ProcessError {
                     pid: Some(child.pid),
                     error: SysError::Failed(if startup {
-                        "previous helper unknown: process ownership undecidable"
+                        "process ownership undecidable"
                     } else {
                         "pinned identity unavailable for pathless process"
                     }),

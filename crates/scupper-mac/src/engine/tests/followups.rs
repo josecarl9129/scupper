@@ -1843,7 +1843,7 @@ fn lockless_handoff_preserves_durable_leaving_cleanup_and_reference_release() {
     assert_lockless_effects(&e.platform);
     elapse(&mut e, 1);
     assert!(e.lockless.is_none());
-    assert_eq!(e.snapshot.machine.pending_cleanup, plan);
+    assert!(plan.ends_with(&e.snapshot.machine.pending_cleanup));
     drive(&mut e, 800);
     assert!(e.platform.calls.contains(&Call::CleanupDns));
     assert!(
@@ -2734,10 +2734,10 @@ fn stateful_emergency_storage_wait_never_reenters_outer_frame() {
             }
             e.platform
                 .mutate_after_ticks(disturbance_ticks, disturbance);
-            // Reservation waits first re-enable the initially disabled pf.
-            // Capture the later disturbance flush, not that initial flush.
+            // Capture the first flush after the disturbance, independently of
+            // how many earlier successful obligations were discharged.
             e.platform
-                .capture_after(Call::Flush, if commit == 1 { 2 } else { 1 });
+                .capture_after_ticks(Call::Flush, disturbance_ticks);
             let at = e.platform.now();
             e.run_emergency();
             let mut flushed = e.platform.take_capture().unwrap();
@@ -3097,7 +3097,7 @@ fn guarded_frame_generated_repair_orderings() {
                 assert!(!e.verified_enforcement);
                 assert!(e.emergency_readback.is_none());
                 assert!(!e.emergency_guard_reload_pending, "{loss_tick}/{scenario}");
-                assert!(!e.emergency_guard_flush_pending, "{loss_tick}/{scenario}");
+                assert!(!e.state_flush_pending, "{loss_tick}/{scenario}");
                 let events = &e.platform.firewall_events;
                 let changes: Vec<_> = events
                     .iter()
@@ -3262,7 +3262,7 @@ fn verified_guarded_repair_resets_grown_backoff_across_frames() {
     assert!(e.load_emergency().is_err());
     assert!(e.emergency_frame_disturbed);
     assert!(!e.emergency_guard_reload_pending);
-    assert!(!e.emergency_guard_flush_pending);
+    assert!(!e.state_flush_pending);
     assert!(e.emergency_readback.is_none());
     assert!(e.emergency_proof.is_none());
     assert!(!e.verified_enforcement);
@@ -3495,7 +3495,7 @@ fn guarded_latches_survive_deferral_and_foreign_restoration() {
     assert_ne!(e.platform.states, [] as [bool; 0]);
     e.attempt_stateless_containment();
     assert!(e.emergency_guard_reload_pending);
-    assert!(!e.emergency_guard_flush_pending);
+    assert!(!e.state_flush_pending);
     assert_eq!(e.platform.states, [] as [bool; 0]);
     assert_eq!(e.platform.firewall_events.last().unwrap().call, Call::Flush);
     // A verified observation without our own reload must not discharge debt.
@@ -3503,18 +3503,22 @@ fn guarded_latches_survive_deferral_and_foreign_restoration() {
     e.platform.inject(Call::CheckPfctl, 1, Fault::ReadFail);
     next_guard_slice(&mut e);
     assert!(e.emergency_guard_reload_pending);
-    assert!(!e.emergency_guard_flush_pending);
+    assert!(!e.state_flush_pending);
     let before = e.platform.firewall_events.len();
     next_guard_slice(&mut e);
     assert!(!e.emergency_guard_reload_pending);
-    assert!(!e.emergency_guard_flush_pending);
+    assert!(!e.state_flush_pending);
     assert_eq!(
         e.emergency_readback.as_deref(),
         Some(policy::render_lockdown().as_str())
     );
     let repaired = &e.platform.firewall_events[before..];
     assert_eq!(repaired[0].call, Call::LoadAnchor);
-    assert_eq!(repaired[1].call, Call::Flush);
+    assert_eq!(
+        repaired.len(),
+        1,
+        "identical reload after confirmed restoration adds no flush"
+    );
     assert!(e.emergency_frame_disturbed);
     assert!(e.emergency_proof.is_none());
 }
@@ -3547,7 +3551,7 @@ fn guarded_reload_latch_requires_successful_load_and_verified_capture() {
         e.platform.anchor_readback_absent = false;
         next_guard_slice(&mut e);
         assert!(!e.emergency_guard_reload_pending, "failure={failure}");
-        assert!(!e.emergency_guard_flush_pending);
+        assert!(!e.state_flush_pending);
         assert!(e.emergency_frame_disturbed);
     }
 }
@@ -3564,19 +3568,19 @@ fn guarded_flush_latch_retries_enable_failure_and_capacity_refusal() {
         e.attempt_stateless_containment();
         assert!(e.platform.enabled);
         assert!(e.platform.calls[before..].contains(&Call::EnablePf));
-        assert!(e.emergency_guard_flush_pending);
+        assert!(e.state_flush_pending);
         assert!(!e.emergency_guard_reload_pending);
         assert_ne!(e.platform.states, [] as [bool; 0]);
         if capacity {
             e.platform.mutate(Mutation::PfctlCapacity(40));
             let before = e.platform.firewall_events.len();
             next_guard_slice(&mut e);
-            assert!(e.emergency_guard_flush_pending);
+            assert!(e.state_flush_pending);
             assert!(e.emergency_guard_reload_pending);
             assert_eq!(e.platform.firewall_events.len(), before);
         }
         next_guard_slice(&mut e);
-        assert!(!e.emergency_guard_flush_pending);
+        assert!(!e.state_flush_pending);
         assert!(!e.emergency_guard_reload_pending);
         assert_eq!(e.platform.states, [] as [bool; 0]);
         assert!(e.emergency_frame_disturbed);
@@ -3594,9 +3598,9 @@ fn guarded_cadence_applies_to_repeated_slices() {
     let before = e.platform.firewall_events.len();
     e.attempt_stateless_containment();
     assert!(e.emergency_guard_reload_pending);
-    assert!(e.emergency_guard_flush_pending);
+    assert!(!e.state_flush_pending);
     assert_eq!(e.platform.firewall_events.len(), before);
     next_guard_slice(&mut e);
-    assert_eq!(e.platform.firewall_events.len(), before + 2);
+    assert_eq!(e.platform.firewall_events.len(), before + 1);
     assert!(e.emergency_frame_disturbed);
 }

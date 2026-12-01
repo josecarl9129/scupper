@@ -11,6 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Stable, structured refusal causes. Callers persist/notify these separately.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Reason {
+    /// Child executable missing, unreadable or inconsistent with its pin.
+    #[error("pinned child unavailable")]
+    PinnedChildUnavailable,
     /// Translation can alter or bypass filtering for governed traffic.
     #[error("pf translation present")]
     TranslationPresent,

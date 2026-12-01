@@ -2,6 +2,33 @@
 use super::{Child, Fence, KillOutcome, ProcInfo, ProcState, SysError, Tool, Unreaped};
 use crate::snapshot::StartTime;
 
+/// Preserve transient I/O failures; only definite absence or denied access names a pin.
+#[must_use]
+pub fn pin_io_error(error: &std::io::Error, fallback: &'static str) -> SysError {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => SysError::Failed("pinned executable missing"),
+        std::io::ErrorKind::PermissionDenied => SysError::Failed("pinned executable unreadable"),
+        std::io::ErrorKind::TimedOut => SysError::TimedOut,
+        _ => SysError::Failed(fallback),
+    }
+}
+
+/// Name only confirmed child availability/identity failures, preserving other causes.
+#[must_use]
+pub fn child_pin_error(error: SysError) -> SysError {
+    match error {
+        SysError::Failed(
+            "pinned executable missing"
+            | "pinned executable unreadable"
+            | "native: untrusted pin"
+            | "native: pin changed"
+            | "native: pin digest/identity mismatch"
+            | "native: image type",
+        ) => SysError::PinnedChildUnavailable,
+        other => other,
+    }
+}
+
 /// Reject self-dup2: Darwin `CLOEXEC_DEFAULT` does not inherit it at exec.
 /// Sources must remain alive through the synchronous spawn call.
 #[must_use]
@@ -244,6 +271,52 @@ pub fn complete_output(reap: Reap, truncated: bool, io_failed: bool) -> Result<(
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    #[test]
+    fn child_pin_mapping_distinguishes_definite_failures_from_transient_errors() {
+        use std::io::{Error, ErrorKind};
+        for kind in [ErrorKind::NotFound, ErrorKind::PermissionDenied] {
+            assert_eq!(
+                child_pin_error(pin_io_error(&Error::from(kind), "native: pin open")),
+                SysError::PinnedChildUnavailable
+            );
+        }
+        for reason in [
+            "native: untrusted pin",
+            "native: pin changed",
+            "native: pin digest/identity mismatch",
+        ] {
+            assert_eq!(
+                child_pin_error(SysError::Failed(reason)),
+                SysError::PinnedChildUnavailable
+            );
+        }
+        for error in [
+            SysError::TimedOut,
+            SysError::Unknown,
+            SysError::Failed("native: install digest unavailable"),
+            SysError::Failed("native: image architecture unsupported"),
+        ] {
+            assert_eq!(child_pin_error(error.clone()), error);
+        }
+        assert_eq!(
+            child_pin_error(pin_io_error(
+                &Error::from(ErrorKind::TimedOut),
+                "native: pin hash read"
+            )),
+            SysError::TimedOut
+        );
+        for kind in [
+            ErrorKind::Other,
+            ErrorKind::WouldBlock,
+            ErrorKind::Interrupted,
+        ] {
+            assert_eq!(
+                child_pin_error(pin_io_error(&Error::from(kind), "native: pin hash read")),
+                SysError::Failed("native: pin hash read")
+            );
+        }
+    }
+
     proptest! {
         #[test]
         fn actions_never_accept_self_dup(source in any::<i32>(), target in any::<i32>()) {

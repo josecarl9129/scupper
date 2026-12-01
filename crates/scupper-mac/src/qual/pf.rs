@@ -77,7 +77,7 @@ fn platform(out: &Path, qualified: bool) -> Result<NativePlatform> {
         sha256: Sha256::digest(fs::read(path)?).into(),
     };
     let mut p = NativePlatform::new(Paths::qualification(out.into()))?
-        .with_pins(vec![pin], crate::engine::CHILD_PATH.into());
+        .with_pins(vec![pin], crate::platform::DEFAULT_CHILD_PATH.into());
     if qualified {
         p.reference_assumptions(gates());
     }

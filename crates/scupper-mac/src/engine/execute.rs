@@ -1,6 +1,6 @@
 //! Core step mapping and observation cadence over Platform only.
 use super::{
-    CHILD_PATH, Clock, Completion, Engine, Event, Form, Inputs, Mode, Platform, QueueEvent, Reason,
+    Clock, Completion, Engine, Event, Form, Inputs, Mode, Platform, QueueEvent, Reason,
     RefEvidence, Step, SysError, Tunnel, TunnelGeneration, Verdict, verify,
 };
 use crate::platform::{Collection, ConfigKey, Setting, SpawnAttributes};
@@ -18,6 +18,9 @@ use scupper_core::mac::{
 
 impl<P: Platform> Engine<P> {
     pub(super) fn dispatch(&mut self, step: Step) {
+        if step == Step::FlushStates && self.flush_retry_suppressed() {
+            return;
+        }
         if step == Step::ReleaseReference {
             self.enter_stuck();
             return;
@@ -50,6 +53,9 @@ impl<P: Platform> Engine<P> {
         self.in_flight = Some((id, step));
         let (event, acquired, not_started) = match self.execute(step) {
             Ok(result) => result,
+            Err(SysError::PinnedChildUnavailable) => {
+                (Event::Failed(Reason::PinnedChildUnavailable), None, None)
+            }
             Err(SysError::Failed(reason)) => {
                 (Event::Failed(Reason::Observation(reason)), None, None)
             }
@@ -82,6 +88,7 @@ impl<P: Platform> Engine<P> {
         &mut self,
         step: Step,
     ) -> Result<(Event, Option<RefEvidence>, Option<u64>), SysError> {
+        let child_path = self.platform.child_path().to_owned();
         let d = self.deadline();
         let completed = || Ok((Event::Completed(step), None, None));
         match step {
@@ -123,7 +130,8 @@ impl<P: Platform> Engine<P> {
                 let d = self.deadline();
                 let uuid = self
                     .platform
-                    .image_uuid(std::path::Path::new(CHILD_PATH), d)?;
+                    .image_uuid(&child_path, d)
+                    .map_err(crate::platform::runtime::child_pin_error)?;
                 let boot = self
                     .platform
                     .boot_id()
@@ -141,10 +149,7 @@ impl<P: Platform> Engine<P> {
                         // failed or timed out. Record the pin at re-read time;
                         // only the name guard covers intermediate replacements.
                         let d = self.deadline();
-                        match self
-                            .platform
-                            .image_uuid(std::path::Path::new(CHILD_PATH), d)
-                        {
+                        match self.platform.image_uuid(&child_path, d) {
                             Ok(observed) => self.snapshot.image_history.record(observed),
                             Err(_) => self.snapshot.image_history.known = false,
                         }
@@ -223,6 +228,7 @@ impl<P: Platform> Engine<P> {
                     // The core may resume its prefix after held debt settles.
                     // Revoke the independent proof before changing its anchor.
                     self.verified_enforcement = false;
+                    self.reset_emergency_flush();
                 }
                 // Ordinary policy supersedes any pre-fence containment load.
                 // Its readback and retry state cannot describe this new anchor.
@@ -236,6 +242,11 @@ impl<P: Platform> Engine<P> {
                 if !reuse {
                     let loaded = self.platform.load_anchor(&text, d);
                     self.last_ordinary_load_at = Some(self.platform.now());
+                    // An error can still have applied a policy change. Ok
+                    // reloads are compared through normalized readback below.
+                    if loaded.is_err() {
+                        self.reset_emergency_flush();
+                    }
                     loaded?;
                 }
                 completed()
@@ -253,6 +264,7 @@ impl<P: Platform> Engine<P> {
                     .platform
                     .read_anchor(d)?
                     .ok_or(SysError::Failed("anchor missing on readback"))?;
+                self.flush_observed_anchor = Some(super::ObservedPolicy::from(Some(text.as_str())));
                 let baseline = if step_form(step) == Form::PreTunnel
                     && self.machine.pre_tunnel_policy() == super::Kind::Lockdown
                 {
@@ -270,7 +282,8 @@ impl<P: Platform> Engine<P> {
                 Ok((Event::ReadbackValidated(baseline), None, None))
             }
             Step::FlushStates => {
-                self.platform.flush_states(d)?;
+                self.reset_emergency_flush();
+                self.flush_pending_states()?;
                 Ok((
                     Event::StatesClean {
                         epoch: self.machine.context().state_epoch,
@@ -411,13 +424,16 @@ impl<P: Platform> Engine<P> {
             context,
             inputs: self.inputs()?,
             child: self.child.clone(),
-            states: self.machine.states_clean_at().map_or(
-                StateEvidence::Unproven,
-                |completed_at| StateEvidence::Clean {
-                    epoch: context.state_epoch,
-                    completed_at,
-                },
-            ),
+            states: self
+                .machine
+                .states_clean_at()
+                .filter(|_| !self.state_flush_pending)
+                .map_or(StateEvidence::Unproven, |completed_at| {
+                    StateEvidence::Clean {
+                        epoch: context.state_epoch,
+                        completed_at,
+                    }
+                }),
         })
     }
     pub(super) fn policy_qualification(&self, kind: super::Kind) -> Option<verify::Qualification> {
@@ -432,15 +448,16 @@ impl<P: Platform> Engine<P> {
     pub(super) fn collect_verdict(&mut self, form: Form) -> Result<Event, SysError> {
         if form == Form::PreTunnel && self.machine.pre_tunnel_policy() == super::Kind::Lockdown {
             let context = self.machine.context();
-            let states =
-                self.machine
-                    .states_clean_at()
-                    .map_or(StateEvidence::Unproven, |completed_at| {
-                        StateEvidence::Clean {
-                            epoch: context.state_epoch,
-                            completed_at,
-                        }
-                    });
+            let states = self
+                .machine
+                .states_clean_at()
+                .filter(|_| !self.state_flush_pending)
+                .map_or(StateEvidence::Unproven, |completed_at| {
+                    StateEvidence::Clean {
+                        epoch: context.state_epoch,
+                        completed_at,
+                    }
+                });
             let expected = verify::LockdownExpected {
                 context,
                 baseline: self

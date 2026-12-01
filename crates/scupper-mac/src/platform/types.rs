@@ -11,6 +11,9 @@ pub struct Deadline(pub u64);
 /// An operation failure; timeouts do not imply rollback.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SysError {
+    /// Child executable missing, unreadable or inconsistent with its pin.
+    #[error("pinned child unavailable")]
+    PinnedChildUnavailable,
     /// Confirmed failure with a static, secret-free diagnostic.
     #[error("{0}")]
     Failed(&'static str),
@@ -75,6 +78,10 @@ pub struct Timings {
     pub command_deadline: u64,
     /// Maximum interval before refreshing state cleanliness.
     pub state_flush: u64,
+    /// First retry interval after a failed global flush.
+    pub state_flush_retry_base: u64,
+    /// Maximum retry interval for unresolved global flush obligations.
+    pub state_flush_retry_cap: u64,
 }
 impl Default for Timings {
     fn default() -> Self {
@@ -84,6 +91,8 @@ impl Default for Timings {
             max_age: 15,
             command_deadline: 5,
             state_flush: 10,
+            state_flush_retry_base: 1,
+            state_flush_retry_cap: 30,
         }
     }
 }

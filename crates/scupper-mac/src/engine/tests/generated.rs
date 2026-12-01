@@ -1147,16 +1147,18 @@ fn generated_unqualified_readback_product() {
             };
             for gap in gaps {
                 e.platform.calls.clear();
-                elapse(&mut e, gap - 1);
-                assert!(
-                    !e.platform.calls.contains(&Call::LoadAnchor),
-                    "{row:?}, gap {gap}"
-                );
-                assert!(
-                    !e.platform.calls.contains(&Call::Flush),
-                    "{row:?}, gap {gap}"
-                );
-                elapse(&mut e, 1);
+                let flushed_before = e.platform.flush_times.len();
+                let last_flush = *e.platform.flush_times.last().unwrap();
+                let end = e.platform.now() + gap;
+                for _ in 0..gap {
+                    elapse(&mut e, 1);
+                    assert!(e.platform.enabled, "{row:?}");
+                    assert!(!e.status().emergency_blocking_verified, "{row:?}");
+                    assert!(
+                        e.platform.now() - e.platform.flush_times.last().unwrap() < 30,
+                        "{row:?}: standing flush refresh overdue"
+                    );
+                }
                 assert_eq!(
                     e.platform
                         .calls
@@ -1166,17 +1168,13 @@ fn generated_unqualified_readback_product() {
                     usize::from(reload),
                     "{row:?}, gap {gap}"
                 );
+                // Stable observations and identical successful reloads share the
+                // same standing refresh. Neither can turn it into a one-shot.
                 assert_eq!(
-                    e.platform
-                        .calls
-                        .iter()
-                        .filter(|c| **c == Call::Flush)
-                        .count(),
-                    1,
+                    e.platform.flush_times.len() - flushed_before,
+                    usize::try_from((end - last_flush) / 30).unwrap(),
                     "{row:?}, gap {gap}"
                 );
-                assert!(e.platform.enabled, "{row:?}");
-                assert!(!e.status().emergency_blocking_verified, "{row:?}");
             }
             rows += 1;
         }

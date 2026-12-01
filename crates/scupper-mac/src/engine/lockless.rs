@@ -299,7 +299,12 @@ impl<P: Platform> Engine<P> {
         // installation knowledge, but require fresh fenced verification.
         self.emergency_baseline = None;
         self.emergency_states_clean_at = None;
-        self.emergency_next_flush = self.platform.now();
+        if contain {
+            self.reset_emergency_flush();
+            if !self.state_flush_retrying {
+                self.emergency_next_flush = self.platform.now();
+            }
+        }
         self.emergency_next_reload = self.platform.now();
         self.emergency_enable_pending = false;
         if staging_failed || self.snapshot.validate().is_err() {

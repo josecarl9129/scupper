@@ -5,8 +5,8 @@ pub mod tool;
 #[cfg(feature = "qualification")]
 use crate::platform::Tool;
 use crate::platform::runtime::{
-    PinMetadata, Records, kill_recheck, pin_digest, pin_identity, record_observation, same_meta,
-    valid_lock,
+    PinMetadata, Records, child_pin_error, kill_recheck, pin_digest, pin_identity, pin_io_error,
+    record_observation, same_meta, valid_lock,
 };
 use crate::{
     decode::{image, proc},
@@ -177,7 +177,7 @@ impl NativePlatform {
             records: Records::default(),
             pins: Vec::new(),
             storage: crate::platform::storage::darwin::Storage::default(),
-            child_pin: crate::engine::CHILD_PATH.into(),
+            child_pin: crate::platform::DEFAULT_CHILD_PATH.into(),
             pf_assumptions: crate::decode::pftoken::Override::default(),
             pf_reader: crate::decode::pftoken::Reader::default(),
             #[cfg(feature = "qualification")]
@@ -319,8 +319,8 @@ impl NativePlatform {
             .find(|p| p.path == path)
             .cloned()
             .ok_or(SysError::Failed("native: install digest unavailable"))?;
-        let before =
-            std::fs::symlink_metadata(path).map_err(|_| SysError::Failed("native: pin lstat"))?;
+        let before = std::fs::symlink_metadata(path)
+            .map_err(|error| pin_io_error(&error, "native: pin lstat"))?;
         let before = PinMetadata::from_metadata(&before);
         if !pin_identity(&before, pin.exe) {
             return Err(SysError::Failed("native: untrusted pin"));
@@ -335,10 +335,10 @@ impl NativePlatform {
                     .cast_signed(),
             )
             .open(path)
-            .map_err(|_| SysError::Failed("native: pin open"))?;
+            .map_err(|error| pin_io_error(&error, "native: pin open"))?;
         let opened = file
             .metadata()
-            .map_err(|_| SysError::Failed("native: pin fstat"))?;
+            .map_err(|error| pin_io_error(&error, "native: pin fstat"))?;
         if !same_meta(&before, &PinMetadata::from_metadata(&opened)) {
             return Err(SysError::Failed("native: pin changed"));
         }
@@ -349,7 +349,7 @@ impl NativePlatform {
             let n = match file.read(&mut buffer) {
                 Ok(n) => n,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => return Err(SysError::Failed("native: pin hash read")),
+                Err(error) => return Err(pin_io_error(&error, "native: pin hash read")),
             };
             if n == 0 {
                 break;
@@ -358,9 +358,9 @@ impl NativePlatform {
         }
         let after = file
             .metadata()
-            .map_err(|_| SysError::Failed("native: pin fstat"))?;
-        let path_after =
-            std::fs::symlink_metadata(path).map_err(|_| SysError::Failed("native: pin lstat"))?;
+            .map_err(|error| pin_io_error(&error, "native: pin fstat"))?;
+        let path_after = std::fs::symlink_metadata(path)
+            .map_err(|error| pin_io_error(&error, "native: pin lstat"))?;
         self.expired(deadline)?;
         if !same_meta(&before, &PinMetadata::from_metadata(&after))
             || !same_meta(&before, &PinMetadata::from_metadata(&path_after))
@@ -487,7 +487,7 @@ impl NativePlatform {
         self.observe_child_utun(index, deadline)
     }
     // Qualification-only provisional corroboration; R8 replaces it with the OD5
-    // utun fd handoff (see CHILD_LAUNCH).
+    // utun fd handoff (see the foreground launch in spawn).
     fn observe_child_utun(&mut self, index: usize, deadline: Deadline) -> Result<Child, SysError> {
         let pid = self.records.history[index].pid;
         let version = scupper_darwin::proc_identifier(pid)
@@ -701,6 +701,10 @@ fn decode(record: &scupper_darwin::KProc) -> Result<ProcInfo, ProcessError> {
 }
 
 impl Platform for NativePlatform {
+    fn child_path(&self) -> &Path {
+        &self.child_pin
+    }
+
     #[cfg(any(test, feature = "qualification"))]
     fn trace_verification(
         &mut self,
@@ -839,10 +843,10 @@ impl Platform for NativePlatform {
                     .cast_signed(),
             )
             .open(path)
-            .map_err(|_| SysError::Failed("native: image open"))?;
+            .map_err(|error| pin_io_error(&error, "native: image open"))?;
         let meta = file
             .metadata()
-            .map_err(|_| SysError::Failed("native: image fstat"))?;
+            .map_err(|error| pin_io_error(&error, "native: image fstat"))?;
         self.expired(deadline)?;
         if !meta.is_file() {
             return Err(SysError::Failed("native: image type"));
@@ -857,7 +861,7 @@ impl Platform for NativePlatform {
                     Ok(0) => return Err(SysError::Failed("native: image short read")),
                     Ok(n) => done += n,
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(_) => return Err(SysError::Failed("native: image read")),
+                    Err(error) => return Err(pin_io_error(&error, "native: image read")),
                 }
             }
             self.expired(deadline)?;
@@ -1224,7 +1228,7 @@ impl Platform for NativePlatform {
             self.check_pin(Path::new(pin), deadline)?;
         }
         let child = self.child_pin.clone();
-        self.check_pin(&child, deadline)
+        self.check_pin(&child, deadline).map_err(child_pin_error)
     }
     fn check_pfctl(&mut self, deadline: Deadline) -> Result<(), SysError> {
         self.trace_call("check_pfctl");
@@ -1270,7 +1274,7 @@ impl Platform for NativePlatform {
             return Err(SysError::Failed("native: spawn attributes"));
         }
         let pin = self.child_pin.clone();
-        self.check_pin(&pin, deadline)?;
+        self.check_pin(&pin, deadline).map_err(child_pin_error)?;
         let before = self.executable_id(&pin, deadline).ok();
         let null = std::fs::OpenOptions::new()
             .read(true)
@@ -1284,7 +1288,11 @@ impl Platform for NativePlatform {
             target,
         });
         self.expired(deadline)?;
-        let child = scupper_darwin::spawn_launch(&pin, &CHILD_LAUNCH, &actions)
+        let launch = scupper_darwin::Launch {
+            argv: &["wireguard-go", "-f", "utun"],
+            env: &scupper_darwin::SPAWN_ENV,
+        };
+        let child = scupper_darwin::spawn_launch(&pin, &launch, &actions)
             .map_err(|_| SysError::Failed("native: child spawn"))?;
         let pid = child.pid();
         self.records.children.push(child);
@@ -1446,6 +1454,48 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     #[test]
+    fn child_pin_check_preserves_expiry_and_classifies_definite_failures() -> Result<(), SysError> {
+        let root =
+            std::env::temp_dir().join(format!("scupper-r8b-pin-check-{}", std::process::id()));
+        let child = root.join("child-that-does-not-exist");
+        let path = child.as_path();
+        let mut p = NativePlatform::new(Paths::qualification(root))?.with_pins(
+            vec![TrustedExecutable {
+                path: path.into(),
+                exe: ExeId { dev: 0, ino: 0 },
+                sha256: [0; 32],
+            }],
+            path.into(),
+        );
+        // Deadline expiry precedes filesystem inspection, even for an absent child.
+        assert_eq!(
+            p.check_pin(path, Deadline(0)).map_err(child_pin_error),
+            Err(SysError::TimedOut)
+        );
+        assert_eq!(
+            p.check_pin(path, Deadline(u64::MAX))
+                .map_err(child_pin_error),
+            Err(SysError::PinnedChildUnavailable)
+        );
+        for kind in [
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::Other,
+        ] {
+            let error = pin_io_error(&std::io::Error::from(kind), "native: pin hash read");
+            assert_eq!(
+                child_pin_error(error.clone()) == SysError::PinnedChildUnavailable,
+                kind == std::io::ErrorKind::PermissionDenied
+            );
+        }
+        assert_eq!(child_pin_error(SysError::Unknown), SysError::Unknown);
+        assert_eq!(
+            child_pin_error(SysError::Failed("native: pin digest/identity mismatch")),
+            SysError::PinnedChildUnavailable
+        );
+        Ok(())
+    }
+
+    #[test]
     fn invalid_decoded_records_and_sysctl_errors_do_not_name_a_pathless_pid() {
         let mut record = scupper_darwin::KProc {
             translated: false,
@@ -1569,14 +1619,6 @@ mod tests {
         check
     }
 }
-
-/// Fixed provisional foreground argv/environment. R8 changes this one launch
-/// definition for OD5(a), in addition to adding the actual utun fd action.
-// R8: replaced by the OD5 utun fd handoff, together with observe_child_utun.
-const CHILD_LAUNCH: scupper_darwin::Launch = scupper_darwin::Launch {
-    argv: &[crate::engine::CHILD_PATH, "-f", "utun"],
-    env: &scupper_darwin::SPAWN_ENV,
-};
 
 /// Root-owned installation digest and vnode. Only qualification can supply it
 /// until 5a3 defines the protected install-record format and writer.

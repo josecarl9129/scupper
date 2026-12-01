@@ -26,7 +26,7 @@ use std::{
 };
 
 /// Exact child executable used by the synthetic install.
-pub const CHILD_PATH: &str = "/opt/scupper/wireguard-go";
+use super::DEFAULT_CHILD_PATH;
 /// Named calls, including identities needed for ordering and signal assertions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Call {
@@ -312,6 +312,12 @@ impl Drop for InstanceLease {
 #[derive(Clone, Debug)]
 #[allow(clippy::struct_excessive_bools)] // Independent external facts, not lifecycle state.
 pub struct FakePlatform {
+    /// Configured tunnel executable pin.
+    pub child_path: std::path::PathBuf,
+    /// Child pin identity mismatch/unreadability injection.
+    pub child_pin_error: Option<SysError>,
+    /// Paths observed by spawn, pin check and classification stat calls.
+    pub child_path_trace: Vec<(&'static str, std::path::PathBuf)>,
     /// Deliberately nonconforming adapter response for `ClearIntent` regression tests.
     #[cfg(test)]
     pub anchor_readback_raw: Option<String>,
@@ -341,6 +347,8 @@ pub struct FakePlatform {
     capture_at: Option<(Call, usize)>,
     #[cfg(test)]
     capture_before: bool,
+    #[cfg(test)]
+    capture_not_before: u64,
     #[cfg(test)]
     captured: Option<Box<Self>>,
     /// Override a complete collection at a verifier boundary.
@@ -424,6 +432,10 @@ pub struct FakePlatform {
     pub install_error: Option<&'static str>,
     /// Qualification mirror of unsupported native selective state removal.
     pub selective_unqualified: bool,
+    /// Model immediate unreviewed-build Unknown load/flush results.
+    pub firewall_unverifiable: bool,
+    /// Start times of global flush calls in the fake clock domain.
+    pub flush_times: Vec<u64>,
     /// Fixed helper anchor.
     pub anchor: Option<String>,
     /// Override only the command read-back, retaining the kernel anchor oracle.
@@ -578,6 +590,9 @@ impl FakePlatform {
             image: None,
         };
         Ok(Self {
+            child_path: DEFAULT_CHILD_PATH.into(),
+            child_pin_error: None,
+            child_path_trace: Vec::new(),
             #[cfg(test)]
             anchor_readback_raw: None,
 
@@ -601,6 +616,8 @@ impl FakePlatform {
             capture_at: None,
             #[cfg(test)]
             capture_before: false,
+            #[cfg(test)]
+            capture_not_before: 0,
             #[cfg(test)]
             captured: None,
             #[cfg(test)]
@@ -630,7 +647,7 @@ impl FakePlatform {
             reuse_tokens: true,
             executables: [
                 "/opt/scupper/helper",
-                CHILD_PATH,
+                DEFAULT_CHILD_PATH,
                 "/sbin/pfctl",
                 "/sbin/route",
                 "/usr/sbin/scutil",
@@ -737,6 +754,8 @@ impl FakePlatform {
             additional_interfaces: BTreeSet::new(),
             install_error: None,
             selective_unqualified: false,
+            firewall_unverifiable: false,
+            flush_times: Vec::new(),
             anchor: None,
             anchor_readback: None,
             anchor_readback_absent: false,
@@ -1283,7 +1302,14 @@ impl FakePlatform {
     pub fn capture_after(&mut self, call: Call, occurrence: usize) {
         self.capture_at = Some((call, occurrence));
         self.capture_before = false;
+        self.capture_not_before = self.tick;
         self.captured = None;
+    }
+    /// Capture the first selected completion at or after a scheduled disturbance.
+    #[cfg(test)]
+    pub fn capture_after_ticks(&mut self, call: Call, ticks: u64) {
+        self.capture_after(call, 1);
+        self.capture_not_before = self.tick.saturating_add(ticks);
     }
     #[cfg(test)]
     fn capture_completed(&mut self, call: Call) {
@@ -1294,11 +1320,12 @@ impl FakePlatform {
     pub fn capture_before(&mut self, call: Call, occurrence: usize) {
         self.capture_at = Some((call, occurrence));
         self.capture_before = true;
+        self.capture_not_before = self.tick;
         self.captured = None;
     }
     #[cfg(test)]
     fn capture_boundary(&mut self, call: Call, before: bool) {
-        if before != self.capture_before {
+        if before != self.capture_before || self.tick < self.capture_not_before {
             return;
         }
         if let Some((target, left)) = &mut self.capture_at
@@ -1822,12 +1849,16 @@ impl FakePlatform {
                 proc.start == child.start_time
                     && proc.state != ProcState::Zombie
                     && proc.pgid == child.pgid
-                    && proc.path.as_deref() == Some(std::path::Path::new(CHILD_PATH))
+                    && proc.path.as_deref() == Some(self.child_path.as_path())
             })
     }
 }
 
 impl Platform for FakePlatform {
+    fn child_path(&self) -> &Path {
+        &self.child_path
+    }
+
     #[cfg(any(test, feature = "qualification"))]
     fn trace_verification(
         &mut self,
@@ -2198,7 +2229,7 @@ impl Platform for FakePlatform {
                 return Enumeration::Incomplete(SysError::TimedOut.into());
             }
             Some(Fault::ReplaceExecutable(exe)) => {
-                self.executables.insert(CHILD_PATH.into(), exe);
+                self.executables.insert(self.child_path.clone(), exe);
             }
             Some(Fault::ExitRace(pid)) => {
                 let own_child = self
@@ -2260,6 +2291,7 @@ impl Platform for FakePlatform {
             .ok_or(SysError::Failed("pin UUID unknown"))
     }
     fn executable_id(&mut self, path: &Path, deadline: Deadline) -> Result<ExeId, SysError> {
+        self.child_path_trace.push(("stat", path.to_owned()));
         if let Some(trace) = &self.method_trace {
             trace.borrow_mut().push("executable_id");
         }
@@ -2432,6 +2464,10 @@ impl Platform for FakePlatform {
         self.advance(millis % 50);
     }
     fn load_anchor(&mut self, text: &AnchorText, deadline: Deadline) -> Result<(), SysError> {
+        if self.firewall_unverifiable {
+            self.calls.push(Call::LoadAnchor);
+            return Err(SysError::Unknown);
+        }
         if let Some(trace) = &self.method_trace {
             trace.borrow_mut().push("load_anchor");
         }
@@ -2483,6 +2519,11 @@ impl Platform for FakePlatform {
         Ok(observed.filter(|text| !text.is_empty()))
     }
     fn flush_states(&mut self, deadline: Deadline) -> Result<(), SysError> {
+        self.flush_times.push(self.millis / 1000);
+        if self.firewall_unverifiable {
+            self.calls.push(Call::Flush);
+            return Err(SysError::Unknown);
+        }
         if let Some(trace) = &self.method_trace {
             trace.borrow_mut().push("flush_states");
         }
@@ -2518,6 +2559,15 @@ impl Platform for FakePlatform {
             trace.borrow_mut().push("check_tools");
         }
         self.checked(Call::CheckTools, deadline)?;
+        self.child_path_trace.push(("pin", self.child_path.clone()));
+        if let Some(error) = &self.child_pin_error {
+            return Err(super::runtime::child_pin_error(error.clone()));
+        }
+        if !self.executables.contains_key(&self.child_path)
+            || self.executable_symlinks.contains(&self.child_path)
+        {
+            return Err(SysError::PinnedChildUnavailable);
+        }
         if !self.executable_symlinks.is_empty() {
             return Err(SysError::Failed("symlink executable pin"));
         }
@@ -2549,9 +2599,11 @@ impl Platform for FakePlatform {
         if let Some(trace) = &self.method_trace {
             trace.borrow_mut().push("spawn");
         }
+        self.child_path_trace
+            .push(("spawn", self.child_path.clone()));
         let fault = match self.begin(Call::Spawn) {
             Some(Fault::SpawnPinChange { uuid, timeout }) => {
-                self.image_uuids.insert(CHILD_PATH.into(), uuid);
+                self.image_uuids.insert(self.child_path.clone(), uuid);
                 Some(if timeout {
                     Fault::SpawnHang { child: true }
                 } else {
@@ -2563,6 +2615,14 @@ impl Platform for FakePlatform {
         self.spawn_attributes.push(attributes);
         if self.expired(deadline) {
             return Err(SysError::TimedOut);
+        }
+        if let Some(error) = &self.child_pin_error {
+            return Err(super::runtime::child_pin_error(error.clone()));
+        }
+        if !self.executables.contains_key(&self.child_path)
+            || self.executable_symlinks.contains(&self.child_path)
+        {
+            return Err(SysError::PinnedChildUnavailable);
         }
         if matches!(fault, Some(Fault::SpawnHang { child: false })) {
             self.wait_to(deadline);
@@ -2581,7 +2641,7 @@ impl Platform for FakePlatform {
         let pid = self.allocate_pid();
         let start = self.process_start();
         let image = self.spawn_image.take().or_else(|| {
-            let uuid = self.image_uuid(Path::new(CHILD_PATH), deadline).ok()?;
+            let uuid = self.image_uuid(&self.child_path.clone(), deadline).ok()?;
             Some(super::ImageId {
                 uuid,
                 uniqueid: u64::from(pid),
@@ -2592,7 +2652,7 @@ impl Platform for FakePlatform {
             generation: generation.value(),
             pid,
             start_time: start,
-            exe: self.executables.get(Path::new(CHILD_PATH)).copied(),
+            exe: self.executables.get(self.child_path.as_path()).copied(),
             image,
             pgid: self.helper.pgid,
             utun: "utun6".into(),
@@ -2606,8 +2666,8 @@ impl Platform for FakePlatform {
                 ppid: self.helper.pid,
                 state: ProcState::Running,
                 name: Some("wireguard-go".into()),
-                path: Some(CHILD_PATH.into()),
-                exe: self.executables.get(Path::new(CHILD_PATH)).copied(),
+                path: Some(self.child_path.clone()),
+                exe: self.executables.get(self.child_path.as_path()).copied(),
                 image,
             },
         );

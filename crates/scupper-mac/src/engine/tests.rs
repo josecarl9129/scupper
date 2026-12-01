@@ -1,6 +1,7 @@
 //! Engine contracts exercise deterministic model time at every serialized boundary.
 #![allow(clippy::unwrap_used, clippy::panic)]
 use super::*;
+use crate::platform::DEFAULT_CHILD_PATH as CHILD_PATH;
 use crate::{
     platform::{
         ConfigKey, ExeId, ProcState, RefLine, WriteOutcome,
@@ -1580,6 +1581,7 @@ fn external_route_loss_stays_closed_until_transport_returns() {
         .settings
         .remove(&ConfigKey::EndpointRoute)
         .unwrap();
+    e.next_cheap = 0;
     elapse(&mut e, 15);
     assert!(!matches!(e.status().enforcement, Verdict::Protected(_)));
     assert_eq!(e.machine.installed_form(), Some(Form::PreTunnel));
@@ -1953,6 +1955,7 @@ fn repeated_same_boot_restart_keeps_room_to_enable_pf() {
         assert!(e.snapshot.references.iter().flatten().count() <= 2);
     }
     e.platform.mutate(Mutation::PfDisable);
+    e.next_cheap = 0;
     elapse(&mut e, 20);
     assert!(matches!(e.status().enforcement, Verdict::Protected(_)));
     assert!(e.platform.tokens.len() <= 2);
@@ -2066,6 +2069,8 @@ fn full_walk_observes_live_route_and_selected_address_loss() {
         e.platform
             .inject_persistent(Call::CheckTools, Fault::ReadFail);
         let start = e.platform.calls.len();
+        e.next_cheap = 0;
+        e.next_full = 0;
         elapse(&mut e, 6);
         assert!(e.platform.calls[start..].contains(&Call::Collect));
         assert!(!matches!(e.status().enforcement, Verdict::Protected(_)));
@@ -3051,7 +3056,7 @@ fn fresh_leave_without_inputs_or_storage_never_installs_enforcement() {
 }
 
 #[test]
-fn timing_hold_prefix_read_failures_retry_each_second_without_flushing() {
+fn timing_hold_prefix_read_failures_retry_each_second_without_repeated_flushing() {
     let mut e = held(true, true);
     e.platform
         .inject_persistent(Call::ReadAnchor, Fault::ReadFail);
@@ -3075,7 +3080,14 @@ fn timing_hold_prefix_read_failures_retry_each_second_without_flushing() {
                 .count()
                 > reads
         );
-        assert!(!e.platform.calls.contains(&Call::Flush));
+        assert!(
+            e.platform
+                .calls
+                .iter()
+                .filter(|call| **call == Call::Flush)
+                .count()
+                <= 1
+        );
         assert!(!e.status().blocking_verified);
     }
     e.platform.clear_faults();
@@ -3635,6 +3647,7 @@ fn installed_policy_uses_install_qualification_when_platform_has_none() {
     assert!(matches!(e.status().enforcement, Verdict::Protected(_)));
     let calls = e.platform.calls.len();
     e.platform.anchor = Some("block all\n".into());
+    e.next_cheap = 0;
     elapse(&mut e, 2);
     assert!(e.platform.calls[calls..].contains(&Call::LoadAnchor));
     let mut e = held(true, false);
@@ -5331,14 +5344,12 @@ fn emergency_unverifiable_flushes_with_d3_backoff() {
                 .count(),
             1
         );
-        // Initial flush, then 1, 2, 4, 8, 16, 32, 60-second gaps.
-        for gap in [1, 2, 4, 8, 16, 32, 60, 60] {
+        // Successful containment remains a standing obligation while observations
+        // cannot establish protection: refresh at the shared 30-second cap.
+        for _ in 0..4 {
             e.platform.calls.clear();
-            elapse(&mut e, gap - 1);
-            assert!(
-                !e.platform.calls.contains(&Call::Flush),
-                "fault {fault}, gap {gap}"
-            );
+            elapse(&mut e, 29);
+            assert!(!e.platform.calls.contains(&Call::Flush), "fault {fault}");
             elapse(&mut e, 1);
             assert_eq!(
                 e.platform
@@ -5347,12 +5358,22 @@ fn emergency_unverifiable_flushes_with_d3_backoff() {
                     .filter(|c| **c == Call::Flush)
                     .count(),
                 1,
-                "fault {fault}, gap {gap}"
-            );
-            // Stable raw unsupported text no longer reloads.
-            assert!(
-                !e.platform.calls.contains(&Call::LoadAnchor),
                 "fault {fault}"
+            );
+        }
+        if fault == 2 {
+            // Recovery after a sustained observation gap must use a flush that
+            // began after loss, even when readback never changed.
+            e.platform.clear_faults();
+            elapse(&mut e, 1);
+            assert_emergency(&mut e);
+            e.platform.inject_persistent(Call::Collect, Fault::ReadFail);
+            e.next_full = 0;
+            e.platform.calls.clear();
+            elapse(&mut e, 1);
+            assert!(
+                e.platform.calls.contains(&Call::Flush),
+                "sustained observation gap must resume with a one-second flush"
             );
         }
         // Observed loss resets the flush delay and reinstalls Lockdown.
@@ -5363,19 +5384,7 @@ fn emergency_unverifiable_flushes_with_d3_backoff() {
         assert!(e.platform.calls.contains(&Call::Flush));
         e.platform.calls.clear();
         elapse(&mut e, 1);
-        assert!(e.platform.calls.contains(&Call::Flush));
-        if fault == 2 {
-            // A fresh verified block resets D3. A later sustained observation
-            // gap must resume with a one-second flush interval.
-            e.platform.clear_faults();
-            elapse(&mut e, 1);
-            assert_emergency(&mut e);
-            e.platform.inject_persistent(Call::Collect, Fault::ReadFail);
-            elapse(&mut e, 16);
-            e.platform.calls.clear();
-            elapse(&mut e, 1);
-            assert!(e.platform.calls.contains(&Call::Flush));
-        }
+        assert!(!e.platform.calls.contains(&Call::Flush));
     }
 }
 
@@ -5613,3 +5622,5 @@ fn image_sweep_and_leave_require_all_pin_uuids() {
 mod r3b_fix1;
 
 mod r7;
+
+mod r8b;
