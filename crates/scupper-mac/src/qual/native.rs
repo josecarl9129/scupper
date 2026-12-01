@@ -129,7 +129,7 @@ impl Options {
             || options.after > max_arm_seconds(&options.group)
         {
             return Err(
-                "group must be smoke/base/tool/store/pf/pf-x/pf-x-stale/probe/probe-hijack/contracts; --after must be 1..1800 seconds (contracts: 1..2220)"
+                "group must be smoke/base/tool/store/pf/pf-x/pf-x-stale/probe/probe-hijack/contracts; --after must be 1..1800 seconds (contracts: 1..3180)"
                     .into(),
             );
         }
@@ -947,6 +947,9 @@ fn restore(out: &Path, deadline: Instant) -> Result<Restore> {
     let post = post?;
     let mut empty_anchor_names = Vec::new();
     let mut incomplete_anchor_names = Vec::new();
+    let mut verification_anchors_read = 0;
+    let mut verification_anchors_not_reached = 0;
+    let mut verification_reads_not_started = 0;
     for directory in scopes
         .iter()
         .map(|(_, scope)| scope.as_path())
@@ -954,6 +957,9 @@ fn restore(out: &Path, deadline: Instant) -> Result<Restore> {
     {
         match resources::restored_anchor_names(directory, &before, deadline) {
             Ok(reads) => {
+                verification_anchors_read += reads.verification.anchors_read.len();
+                verification_anchors_not_reached += reads.verification.anchors_not_reached.len();
+                verification_reads_not_started += reads.verification.reads_not_started;
                 if let Err(error) = resources::complete_from_snapshot(
                     directory,
                     &post,
@@ -1000,6 +1006,9 @@ fn restore(out: &Path, deadline: Instant) -> Result<Restore> {
             "phase_durations_ms":{"restore":restore_start.elapsed().as_millis(),
                 "cleanup_and_snapshot":cleanup_and_snapshot_ms,
                 "verification":verification_start.elapsed().as_millis()},
+            "verification_anchors_read":verification_anchors_read,
+            "verification_anchors_not_reached":verification_anchors_not_reached,
+            "verification_reads_not_started":verification_reads_not_started,
             "budget_ms":restore_budget_ms,
             "remaining_ms":deadline.saturating_duration_since(Instant::now()).as_millis()
         }),
@@ -1300,16 +1309,11 @@ fn restore_checked(out: &Path) -> Result<()> {
                 Verdict::AssumptionHolds
             },
             iterations: 1,
-            detail: if violation {
-                format!(
-                    "earlier_violation={earlier_violation}; {}",
-                    result.violations.join("; ")
-                )
-            } else if !result.inconclusive.is_empty() {
-                result.inconclusive.join("; ")
-            } else {
-                "restored journaled resources; required post-state equals preflight".into()
-            },
+            detail: recovery::restore_detail(
+                earlier_violation,
+                &result.violations,
+                &result.inconclusive,
+            ),
             evidence: Vec::new(),
         },
     )?;
@@ -1368,9 +1372,14 @@ fn final_restore_deadline(out: &Path) -> Result<Instant> {
         .iter()
         .any(|e| matches!(e.kind.as_str(), "r5-tree" | "image"))
     {
-        super::model::MAX_FINAL_RESTORE_SECONDS
+        super::model::ORDINARY_FINAL_RESTORE_SECONDS
     } else {
-        recovery::final_restore_seconds(remaining, anchors.len())
+        // A missing or damaged acknowledgement must never prevent recovery.
+        let cap = read_json::<Ack>(&out.join("ack.json"))
+            .map_or(super::model::MAX_FINAL_RESTORE_SECONDS, |ack| {
+                super::model::max_final_restore_seconds(&ack.group)
+            });
+        recovery::final_restore_seconds(remaining, anchors.len()).min(cap)
     };
     Ok(Instant::now() + Duration::from_secs(seconds))
 }

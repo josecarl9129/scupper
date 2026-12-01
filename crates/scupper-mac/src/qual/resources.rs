@@ -1200,20 +1200,28 @@ pub(super) fn restored_anchor_names(
         .filter(|e| e.kind == "anchor")
         .map(|e| e.path)
         .collect::<std::collections::BTreeSet<_>>();
+    let mut verification = super::recovery::VerificationReads::default();
     let mut reads = super::recovery::read_anchors(
         paths,
         |name| -> std::result::Result<Option<Vec<String>>, super::recovery::AnchorReadError> {
             if super::super::desc_controls::fixture_path(name) {
-                return super::desc_controls::configuration_absent(out, name, deadline)
-                    .map(Some)
-                    .map_err(|error| super::recovery::AnchorReadError {
-                        error: crate::platform::SysError::Unknown,
-                        detail: error.to_string(),
-                    });
+                return super::desc_controls::configuration_absent(
+                    out,
+                    name,
+                    deadline,
+                    &mut verification,
+                )
+                .map(Some)
+                .map_err(|error| super::recovery::AnchorReadError {
+                    error: crate::platform::SysError::Unknown,
+                    detail: error.to_string(),
+                });
             }
             let mut io = AnchorInventory::new(out, deadline, name);
             let path = crate::decode::pfanchor::AnchorPath::new(name)?;
-            if crate::decode::pfanchor::read(&mut io, &path)
+            let result = crate::decode::pfanchor::read(&mut io, &path);
+            verification.record(&io.captures);
+            if result
                 .map_err(|error| super::recovery::AnchorReadError {
                     detail: format!("{}: {error:?}", io.last_read),
                     error,
@@ -1236,8 +1244,8 @@ pub(super) fn restored_anchor_names(
         })
     {
         let parent = "scupper-qual";
+        let mut io = AnchorInventory::new(out, deadline, parent);
         let result = (|| -> std::result::Result<bool, super::recovery::AnchorReadError> {
-            let mut io = AnchorInventory::new(out, deadline, parent);
             for (op, flag) in [
                 (Operation::Filter, "-sr"),
                 (Operation::Extra, "-sn"),
@@ -1263,6 +1271,7 @@ pub(super) fn restored_anchor_names(
             }
             Ok(true)
         })();
+        verification.record(&io.captures);
         match result {
             Ok(true) => reads.empty_names.push(parent.into()),
             Ok(false) => reads
@@ -1300,13 +1309,20 @@ pub(super) fn restored_anchor_names(
                 .push("invalid control namespace journal".into());
             continue;
         }
-        match super::desc_controls::namespace_absent(out, &parent, &control_roots, deadline) {
-            Ok(()) => reads.empty_names.push(parent),
-            Err(error) => reads
-                .inconclusive
-                .push(format!("control namespace: {error}")),
-        }
+        reads.check_namespace(parent.clone(), &mut verification, |verification| {
+            super::desc_controls::namespace_absent(
+                out,
+                &parent,
+                &control_roots,
+                deadline,
+                verification,
+            )
+        });
     }
+    if let Some(detail) = verification.budget_exhaustion() {
+        reads.inconclusive.push(detail);
+    }
+    reads.verification = verification;
     write_json(
         out,
         &format!("{}.json", unique("restored-anchor-reads")),

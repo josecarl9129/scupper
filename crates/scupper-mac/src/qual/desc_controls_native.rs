@@ -144,6 +144,7 @@ pub(super) fn configuration_absent(
     out: &Path,
     root: &str,
     deadline: Instant,
+    verification: &mut super::super::recovery::VerificationReads,
 ) -> Result<Vec<String>> {
     let census_before = census(root)?;
     let mut known = census_before.clone();
@@ -164,13 +165,26 @@ pub(super) fn configuration_absent(
         cleanup_seconds: 30,
         cleanup_deadline: None,
     };
+    let mut failures = Vec::new();
     for path in &known {
-        controls::empty_rows(
-            &pftext::Build::system()?,
-            path,
-            &class_rows(&session, path)?,
-            &known,
-        )?;
+        let rows = super::super::recovery::verification_rows(|flag| {
+            session.capture(&["-a", path, flag], None)
+        })?;
+        verification.record(&rows);
+        // Deadline-rejected commands are recovery budget failures, rather than
+        // the sample-capture errors used by the measurement cases.
+        if rows.iter().any(|row| row.timed_out && row.pid.is_none()) {
+            continue;
+        }
+        if let Err(error) = controls::empty_rows(&pftext::Build::system()?, path, &rows, &known) {
+            failures.push(error);
+        }
+    }
+    if let Some(detail) = verification.budget_exhaustion() {
+        failures.push(detail);
+    }
+    if !failures.is_empty() {
+        return Err(failures.join("; ").into());
     }
     // Enumeration is not a snapshot. A repeated census only mitigates mutation.
     if census(root)? != census_before {
@@ -434,6 +448,7 @@ pub(super) fn namespace_absent(
     parent: &str,
     roots: &BTreeSet<String>,
     deadline: Instant,
+    verification: &mut super::super::recovery::VerificationReads,
 ) -> Result<()> {
     let session = Session {
         out,
@@ -455,13 +470,14 @@ pub(super) fn namespace_absent(
     {
         return Err("unknown control namespace child".into());
     }
-    controls::empty_rows(
-        &pftext::Build::system()?,
-        parent,
-        &class_rows(&session, parent)?,
-        &known,
-    )
-    .map_err(Into::into)
+    let rows = super::super::recovery::verification_rows(|flag| {
+        session.capture(&["-a", parent, flag], None)
+    })?;
+    verification.record(&rows);
+    if rows.iter().any(|row| row.timed_out && row.pid.is_none()) {
+        return Err(verification.budget_exhaustion().unwrap_or_default().into());
+    }
+    controls::empty_rows(&pftext::Build::system()?, parent, &rows, &known).map_err(Into::into)
 }
 
 impl super::super::desc_hidden::Io for Session<'_> {

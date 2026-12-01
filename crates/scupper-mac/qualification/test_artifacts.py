@@ -244,12 +244,76 @@ class ArtifactTests(unittest.TestCase):
         step = workflow.split("      - name: " + name + "\n", 1)[1]
         return re.split(r"^      - (?:name:|uses:)", step, maxsplit=1, flags=re.M)[0]
 
+    def workflow_value(self, value, group):
+        """Evaluate the native job's small expression grammar, failing on others."""
+        expression = value.removeprefix('${{').removesuffix('}}').strip()
+        expression = expression.replace('matrix.group', 'group').replace('&&', ' and ').replace('||', ' or ')
+        def evaluate(node):
+            if isinstance(node, ast.Constant):
+                return node.value
+            if isinstance(node, ast.Name) and node.id == 'group':
+                return group
+            if isinstance(node, ast.BoolOp):
+                values = [evaluate(item) for item in node.values]
+                if isinstance(node.op, ast.And):
+                    return next((item for item in values if not item), values[-1])
+                return next((item for item in values if item), values[-1])
+            if isinstance(node, ast.Compare) and len(node.ops) == 1:
+                left, right = evaluate(node.left), evaluate(node.comparators[0])
+                if isinstance(node.ops[0], ast.Eq):
+                    return left == right
+                if isinstance(node.ops[0], ast.NotEq):
+                    return left != right
+            self.fail(f'unsupported workflow expression: {value}')
+        return evaluate(ast.parse(expression, mode='eval').body)
+
+    def test_every_native_group_fits_all_step_ceilings(self):
+        workflow = (REPO / '.github/workflows/ci.yml').read_text()
+        native = workflow.split('  macos-native:\n', 1)[1].split('\n  leaktest:', 1)[0]
+        groups = re.search(r'^        group: \[(.+)\]$', native, re.M)[1].split(', ')
+        job_timeout = re.search(r'^    timeout-minutes: (.+)$', native, re.M)[1]
+        steps = re.split(r'^      - (?:name:|uses:) ', native, flags=re.M)[1:]
+        manifest = json.loads((REPO / 'crates/scupper-mac/qualification/manifest.json').read_text())
+        expected_setup = dict(smoke=35, base=40, tool=41, store=40, pf=41,
+                              **{'tool-mutants': 37, 'pf-x': 41, 'pf-x-stale': 41,
+                                 'probe': 42, 'probe-hijack': 42, 'contracts': 41})
+        for group in groups:
+            with self.subTest(group=group):
+                ceilings = {}
+                for step in steps:
+                    name = step.splitlines()[0]
+                    condition = re.search(r'^        if: (.+)$', step, re.M)
+                    if condition and condition[1] != 'always()' and not self.workflow_value(condition[1], group):
+                        continue
+                    timeout = re.search(r'^        timeout-minutes: (.+)$', step, re.M)
+                    self.assertIsNotNone(timeout, f'{group}: missing step ceiling: {name}')
+                    ceilings[name] = self.workflow_value(timeout[1], group)
+                    self.assertGreater(ceilings[name], 0)
+                job_minutes = self.workflow_value(job_timeout, group)
+                self.assertEqual(job_minutes, manifest['group_budgets'].get(group, manifest)['cell_budget_minutes'])
+                self.assertEqual(ceilings['Restore qualification state'], 22 if group == 'contracts' else 10)
+                run_name = ('Kill native tool spawn mutants and confirm restored baseline'
+                            if group == 'tool-mutants' else 'Run qualification cell')
+                setup = sum(value for name, value in ceilings.items()
+                            if name not in [run_name, 'Restore qualification state',
+                                            'Stop dead-man and export evidence',
+                                            'Check artifact redaction and executable identity',
+                                            'Summarize verdicts', 'actions/upload-artifact@v4'])
+                self.assertEqual(setup, expected_setup[group])
+                self.assertLessEqual(sum(ceilings.values()), job_minutes,
+                                     f'{group}: {ceilings}')
+                if group == 'contracts':
+                    after = int(re.search(r'= contracts ]; then after=(\d+);', native)[1])
+                    self.assertGreater(after, ceilings[run_name] * 60 + 2 * 600 + 60)
+                    # Setup, export and artifact checks must fit around the timer.
+                    self.assertGreater(job_minutes * 60, after + (setup + 1 + 4) * 60)
+
     def test_restore_and_export_have_independent_always_deadlines(self):
         restore = self.qualification_step("Restore qualification state")
         export = self.qualification_step("Stop dead-man and export evidence")
-        for step, minutes in [(restore, 10), (export, 1)]:
+        for step, timeout in [(restore, "${{ matrix.group == 'contracts' && 22 || 10 }}"), (export, '1')]:
             self.assertIn("if: always()", step)
-            self.assertIn(f"timeout-minutes: {minutes}\n", step)
+            self.assertIn(f"timeout-minutes: {timeout}\n", step)
         self.assertIn('exit "$restore_status"', restore)
         self.assertNotIn("/usr/bin/tar", restore)
         self.assertNotIn("restore_status", export)

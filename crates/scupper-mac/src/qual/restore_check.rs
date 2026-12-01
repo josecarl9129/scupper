@@ -402,6 +402,100 @@ mod tests {
     }
 
     #[test]
+    fn control_namespace_budget_rejection_withholds_only_its_unverified_name() {
+        let mut reads = super::super::recovery::AnchorReads::default();
+        let mut verification = super::super::recovery::VerificationReads::default();
+        reads.check_namespace("sq8qsbk".into(), &mut verification, |verification| {
+            let rejected = Evidence {
+                command: vec!["pfctl".into(), "-a".into(), "sq8qsbk".into(), "-sr".into()],
+                pid: None,
+                timed_out: true,
+                ..observation()
+            };
+            verification.record(&[rejected]);
+            Err("restore budget exhausted before 1 reads")
+        });
+        assert_eq!(reads.incomplete_names, ["sq8qsbk"]);
+        assert_eq!(
+            reads.inconclusive,
+            ["control namespace: restore budget exhausted before 1 reads"]
+        );
+        check_namespace_post_state(&reads, false);
+    }
+
+    #[test]
+    fn other_control_namespace_failures_preserve_the_post_state_violation() {
+        for error in [
+            "unknown control namespace child",
+            "nonempty control class",
+            "capture timed out",
+            "census failed",
+        ] {
+            let mut reads = super::super::recovery::AnchorReads::default();
+            // A rejection in an earlier proof must not hide this namespace.
+            let mut verification = super::super::recovery::VerificationReads {
+                reads_not_started: 1,
+                ..Default::default()
+            };
+            reads.check_namespace("sq8qsbk".into(), &mut verification, |verification| {
+                if error == "capture timed out" {
+                    verification.record(&[Evidence {
+                        command: vec!["pfctl".into(), "-a".into(), "sq8qsbk".into(), "-sr".into()],
+                        pid: Some(7),
+                        timed_out: true,
+                        ..observation()
+                    }]);
+                }
+                Err(error)
+            });
+            assert_eq!(reads.incomplete_names, [] as [String; 0]);
+            assert_eq!(reads.inconclusive, [format!("control namespace: {error}")]);
+            check_namespace_post_state(&reads, true);
+        }
+    }
+
+    fn check_namespace_post_state(reads: &super::super::recovery::AnchorReads, violation: bool) {
+        let mut before: BTreeMap<_, _> = REQUIRED
+            .into_iter()
+            .map(|name| {
+                (
+                    name.into(),
+                    Evidence {
+                        stdout: String::new(),
+                        ..observation()
+                    },
+                )
+            })
+            .collect();
+        before.insert(
+            "osversion".into(),
+            Evidence {
+                stdout: "24H232".into(),
+                ..observation()
+            },
+        );
+        before.get_mut("pf-info").unwrap().stdout =
+            "Status: Disabled for 0 days 00:00:01 Debug: Urgent".into();
+        let mut after = before.clone();
+        after.get_mut("pf-anchors").unwrap().stdout = "sq8qsbk\n".into();
+        let changed = state_changes_with_incomplete(
+            &before,
+            &after,
+            &[],
+            &reads.empty_names,
+            &reads.incomplete_names,
+        );
+        assert_eq!(
+            changed.violations,
+            if violation {
+                vec!["pf-anchors: post-state differs from preflight".to_owned()]
+            } else {
+                vec![]
+            }
+        );
+    }
+
+    #[test]
     fn restore_decision_requires_build_and_disables_enabled_pf() {
         let mut enabled = observation();
         enabled.stdout = "Status: Enabled\n".into();

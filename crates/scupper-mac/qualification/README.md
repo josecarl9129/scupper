@@ -86,7 +86,8 @@ hypothesis verdicts. `assumption_refuted` and `inconclusive` retain evidence and
 pass the cell; `contract_violation` fails it. Measurements and these
 capability-probe manifest entries cannot promote an assumption. There are no automatic probe reruns.
 
-The manifest reserves 12 of each 30-minute cell's minutes for setup and restore.
+The ordinary manifest reserves 57 of each 75-minute cell's minutes for setup,
+external restore, export and checks, keeping an 18-minute harness allocation.
 Seven non-hijack probes have two-minute budgets: 14 minutes plus 10% fits the
 18-minute harness allocation, as do the cases plus final restore's four-minute
 maximum. The hijack cell has two one-minute cases including
@@ -96,15 +97,19 @@ Each has a nine-second alarm while keys are owned and a ten-second outer command
 deadline. A gated undo sentinel removes both keys on SIGALRM notification,
 unexpected parent EOF or its 8.5-second deadline, in addition to temporary-session
 teardown. The cell is `continue-on-error` on both pinned runners; the independent
-dead-man uses 1080 seconds, as do the other groups except `pf` (1500 seconds). The timing regression test
+dead-man uses 1080 seconds, as do the other groups except `pf` (1800 seconds)
+and `contracts` (3180 seconds). The timing regression test
 requires this deadline to exceed both hijack case budgets plus final restore's
 240-second maximum, and to cover the larger probe group plus that maximum.
 Final recovery gets its own budget: 10 seconds plus two seconds per incomplete
 journal entry or controller plus three seconds per distinct journaled anchor
-(counted independently in each scope), capped at 240 seconds. Verified completed entries
-are skipped, including identities of stopped writers; every restore still takes
-a post-state snapshot and compares it with preflight. The always-step allows five
-minutes for recovery and stopping the dead-man.
+(counted independently in each scope), capped at 600 seconds for contracts and
+240 seconds for other armed groups. A missing or damaged arm acknowledgement
+keeps the 600-second cap for recovery, except storage retains its fixed
+240-second allowance. Verified completed entries are skipped, including identities of stopped writers; every restore still takes
+a post-state snapshot and compares it with preflight. The always-step allows 22
+minutes for two restores in contracts and 10 minutes in every other group,
+followed by one minute to stop the dead-man and export evidence.
 
 Compiler output is retained in full on native build failures. Artifact checks
 remove executables/images and quarantine any remaining UAPI key assignments.
@@ -146,9 +151,11 @@ include n=64, and pf-eexist records a deliberately stale release against an
 otherwise harness-owned live token, including reissued-value effects and text.
 
 Native tool mutation experiments run only in the `tool-mutants` matrix group on
-both runners, with `continue-on-error: false`. Its job timeout is 60 minutes;
-the mutation step has 18 minutes. The manifest reserves 36 minutes outside the
-experiments for setup, builds, lint/tests and recovery. The review estimated
+both runners, with `continue-on-error: false`. Its job timeout is 75 minutes;
+the mutation step has 18 minutes. The manifest reserves 42 minutes for setup,
+export and artifact checks; the separate restore step allows 10 minutes.
+Its step ceilings total 37 setup + 18 experiments + 10 restore + 1 export +
+4 checks = 70 minutes. The review estimated
 6–10 minutes for four experiments; scaling to five gives 7.5–12.5 minutes before
 crediting the removed 45-second failure polls. Eighteen minutes adds margin;
 the first runner timings must be used to revise this provisional budget.
@@ -295,9 +302,11 @@ allowance (50% headroom). Q-REFS has 900 s: the previous conservative 480 s
 work allowance plus 118 injected acquire/release pairs at 0.8 s = 574.4 s;
 1.5*574.4=861.6 s fits. Native elapsed_ms records will refine that allowance.
 The pf launchd wait is 24 minutes for 22 minutes of cases plus setup/cleanup;
-the run step and pf dead-man are 25 minutes (other groups remain at 18);
-the CI cell is 50 minutes with 20 minutes overhead,
-leaving room for 10% case slack and the 240 s final restore. Deadlines with less
+the run step is 24 minutes and the pf dead-man is 30 minutes;
+the CI cell is 80 minutes with 46 minutes reserved in the manifest for setup,
+export and checks, leaving room for 10% case slack and the 240 s final restore.
+Its step ceilings total 41 setup + 24 run + 10 restore + 1 export + 4 checks
+= 80 minutes. Deadlines with less
 than one whole second left are environment errors; adapter timeouts retain the
 actual error instead of becoming text mismatches.
 
@@ -312,8 +321,8 @@ injection writers defer reset to the journaled group restore.
 
 
 The `contracts` group runs on both runners, with a 31-minute run step,
-30-minute launchd worker budget, and 2220-second independent dead-man. Its
-49-minute job reserves setup and final restoration time. It runs Q-ANCHOR,
+30-minute launchd worker budget, and 3180-second independent dead-man. Its
+100-minute job reserves setup and final restoration time. It runs Q-ANCHOR,
 Q-CONTRACTS (core and anchor verdicts separately), Q-E2E, Q-FLUSH and then
 Q-DESCENDANTS, Q-DESC-CLASSES, Q-DESC-BOUNDS, Q-DESC-COUNT, Q-DESC-HIDDEN-D1
 and Q-DESC-HIDDEN-D2. All cases use the root-owned harness covered by complete
@@ -724,8 +733,25 @@ cleanup results and measured setup, traversal and cleanup durations in
 `phase_durations_ms`. Setup includes freshness and fixture transitions; traversal
 sums the recursive read durations. Separate `restore-timing-*.json` records measure
 total restore cost, cleanup with snapshot, verification, the shared budget and
-remaining time. These measurements do not assert that the 240-second cap suffices
-on a runner. Their aggregate control files are
+remaining time. They also record `verification_anchors_read`,
+`verification_anchors_not_reached`, and `verification_reads_not_started`.
+Anchor counts are distinct names per scope with at least one command started,
+or with deadline-rejected commands and none started, respectively. Partially read
+anchors count as reached but still cannot prove absence. `restored-anchor-reads`
+retains these name sets and reports "restore budget exhausted before N reads".
+N counts attempted pfctl verification commands rejected by the deadline before
+spawning, not anchors or all class commands that would have followed. Both
+control and adapter anchor proofs stop after their first rejected command at
+an anchor; repeated proof visits or scopes can count that anchor again.
+A started command that later times out does not increment N. Only a
+budget rejection in a control namespace's own proof withholds its name from
+post-state comparison; other proof failures preserve any namespace mismatch.
+Q-RESTORE preserves the budget detail alongside any state mismatch.
+Pass 9 retained 208 empty anchors. On the slower runner, cleanup/snapshot took
+129.592 s and verification took 110.515 s (about 0.55 s per anchor).
+The 600-second cap gives at least 50% headroom over both the measured 240.107 s
+and the estimate 129.592 + 208 × 0.55 = 243.992 s. Native timing remains evidence
+to review on each runner. Their aggregate control files are
 `desc-classes.json`, `desc-bounds.json` and `desc-count.json`. The two production
 descendant review flags remain false. These cases exercise the shared recursive
 read through the qualification IO adapter; production IO inventory completeness is covered separately
@@ -749,10 +775,17 @@ child beneath `x`. Eighteen 15-second sample reserves cannot fit a single
 window and thirty-second final cleanup reserve (9 × 15 + 30 = 165 ≤ 180).
 The contracts cases total 29 minutes; one minute of completion margin gives
 the 30-minute worker and another minute gives the 31-minute run step. The job
-limit is 49 minutes (6 setup + 31 run + 10 restore + 1 export + 1 checks).
-Only contracts may arm the dead-man for 37 minutes; other groups retain the
-30-minute maximum. Slow or incomplete native observations can still end
-Inconclusive; this split preserves the reserves without claiming runner timing.
+limit is 100 minutes (41 setup + 31 run + 22 restore + 1 export + 4 checks
+= 99 minutes of step ceilings). Every setup and artifact step has an explicit
+ceiling, and the timing test sums applicable steps for every matrix group.
+Other job limits are 80 minutes for pf and 75 minutes for the remaining groups.
+The restore step covers two 600-second calls with two minutes of margin.
+Only contracts may arm the dead-man for 53 minutes (3180 seconds), exceeding
+31 run + 2 × 10 final restore + 1 reserve = 52 minutes. Setup plus export and
+checks reserve 46 minutes, so the 100-minute job exceeds 53 + 46 = 99 minutes.
+Other groups retain the 30-minute arming maximum. Slow or incomplete native
+observations can still end Inconclusive; this split preserves the reserves
+without claiming runner timing.
 Both cases attempt optimizer-none direct loads of filter, table, NAT and dummynet
 content, table creation with `-T add`, inline `anchor "_pf"` filter/table/NAT
 loads, and inline `nat-anchor "_pf"` NAT syntax. Syntax rejection is retained

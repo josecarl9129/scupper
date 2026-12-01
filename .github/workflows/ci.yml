@@ -257,19 +257,22 @@ jobs:
         # pf-x qualifies Q-X; pf-x-stale runs the independent Q-X-STALE measurement.
         group: [smoke, base, tool, tool-mutants, store, pf, pf-x, pf-x-stale, probe, probe-hijack, contracts]
     runs-on: ${{ matrix.runner }}
-    # Native mutants: review estimate scaled to five experiments plus margin.
-    timeout-minutes: ${{ matrix.group == 'contracts' && 49 || matrix.group == 'tool-mutants' && 60 || matrix.group == 'pf' && 50 || 30 }}
+    # Every group reserves the sum of its step ceilings (tested in test_artifacts.py).
+    timeout-minutes: ${{ matrix.group == 'contracts' && 100 || matrix.group == 'pf' && 80 || 75 }}
     continue-on-error: ${{ matrix.group == 'probe-hijack' }}
     env:
       CARGO_BUILD_JOBS: 2
       RUST_TEST_THREADS: 2
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 1
         with:
           persist-credentials: false
       - name: Toolchain
+        timeout-minutes: 2
         run: rustup show active-toolchain || rustup toolchain install
       - name: Cache cargo and native target
+        timeout-minutes: 2
         uses: actions/cache@v4
         with:
           path: |
@@ -278,6 +281,7 @@ jobs:
             target
           key: native-${{ matrix.runner }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - uses: actions/setup-go@v5
+        timeout-minutes: 2
         if: matrix.group != 'smoke'
         with:
           go-version: '1.27.4'
@@ -312,7 +316,7 @@ jobs:
       - name: Build qualification harness as runner user
         timeout-minutes: 8
         run: |
-          python3 crates/scupper-mac/qualification/test_artifacts.py
+          python3 -I crates/scupper-mac/qualification/test_artifacts.py
           mkdir -p qual-out
           rm -f target/debug/scupper-mac-qual
           rustc -Vv | tee qual-out/rustc.txt
@@ -335,6 +339,7 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -arch arm64 -DIMAGE_VARIANT=2 crates/scupper-darwin/probe/base-image.c -o qual-out/base-image-b
           shasum -a 256 qual-out/base-image-a qual-out/base-image-b | tee qual-out/base-image-sha256.txt
       - name: Compile harmless tool helper
+        timeout-minutes: 1
         # The pf cells start their worker through the helper's gated launchd bootstrap.
         if: matrix.group == 'tool' || matrix.group == 'tool-mutants' || matrix.group == 'pf' || matrix.group == 'pf-x' || matrix.group == 'pf-x-stale' || matrix.group == 'contracts'
         run: |
@@ -387,18 +392,18 @@ jobs:
         run: |
           after=1080
           if [ "${{ matrix.group }}" = pf ]; then after=1800; fi
-          if [ "${{ matrix.group }}" = contracts ]; then after=2220; fi
+          if [ "${{ matrix.group }}" = contracts ]; then after=3180; fi
           # Independent recovery covers the harness and its restore captures.
           /usr/bin/sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT /private/var/db/scupper-qual/scupper-mac-qual arm --group ${{ matrix.group }} --after "$after" --out /private/var/db/scupper-qual/evidence --disposable-runner
       - name: Run qualification cell
         if: matrix.group != 'tool-mutants'
         timeout-minutes: ${{ matrix.group == 'contracts' && 31 || matrix.group == 'tool' && 10 || matrix.group == 'store' && 10 || matrix.group == 'pf' && 24 || (matrix.group == 'pf-x' || matrix.group == 'pf-x-stale') && 5 || 18 }}
         run: /usr/bin/sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,ImageOS,ImageVersion,RUNNER_NAME,GITHUB_RUN_ID,GITHUB_SHA /private/var/db/scupper-qual/scupper-mac-qual run --group ${{ matrix.group }} --out /private/var/db/scupper-qual/evidence --disposable-runner
-      # Contracts reserve 6 min setup, 31 run, 10 restore, 1 export and 1
-      # check/summary/upload within the 49-minute job limit.
+      # Contracts: 41 setup + 31 run + 22 restore + 1 export + 4 checks
+      # = 99 minutes within the 100-minute job limit.
       - name: Restore qualification state
         if: always()
-        timeout-minutes: 10
+        timeout-minutes: ${{ matrix.group == 'contracts' && 22 || 10 }}
         run: |
           mkdir -p qual-out
           restore_status=0
@@ -437,15 +442,18 @@ jobs:
             /usr/bin/sudo /usr/bin/tar --exclude=storage.dmg --exclude=storage-mount --exclude=r5-fixtures --exclude=scratch-sleep --exclude=renamed-sleep --exclude=hard-sleep -C /private/var/db/scupper-qual/evidence -cf - . | tar --no-same-owner -C qual-out -xf -
           fi
       - name: Check artifact redaction and executable identity
+        timeout-minutes: 1
         if: always()
         run: python3 crates/scupper-mac/qualification/check-artifacts.py qual-out
       - name: Summarize verdicts
+        timeout-minutes: 1
         if: always()
         env:
           QUAL_RUNNER: ${{ matrix.runner }}
           QUAL_GROUP: ${{ matrix.group }}
         run: python3 crates/scupper-mac/qualification/check-artifacts.py qual-out --summary
       - uses: actions/upload-artifact@v4
+        timeout-minutes: 2
         if: always()
         with:
           name: macos-native-${{ matrix.runner }}-${{ matrix.group }}

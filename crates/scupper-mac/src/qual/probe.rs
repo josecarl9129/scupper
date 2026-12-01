@@ -262,7 +262,7 @@ mod tests {
             "one shared arm deadline; no hijack override"
         );
         assert!(deadlines[0] >= 120);
-        assert!(deadlines[0] > case_seconds + super::super::model::MAX_FINAL_RESTORE_SECONDS);
+        assert!(deadlines[0] > case_seconds + super::super::model::ORDINARY_FINAL_RESTORE_SECONDS);
         // The largest probe group and the maximum final restore must also fit
         // before the shared dead-man fires (scoped recovery is in each case).
         let probe_seconds: u64 = manifest
@@ -271,7 +271,9 @@ mod tests {
             .filter(|case| case.group == "probe")
             .map(|case| u64::from(case.budget_minutes) * 60)
             .sum();
-        assert!(deadlines[0] >= probe_seconds + super::super::model::MAX_FINAL_RESTORE_SECONDS);
+        assert!(
+            deadlines[0] >= probe_seconds + super::super::model::ORDINARY_FINAL_RESTORE_SECONDS
+        );
         let restore_minutes = workflow
             .split("- name: Restore qualification state")
             .nth(1)
@@ -279,8 +281,11 @@ mod tests {
             .lines()
             .find_map(|line| line.trim().strip_prefix("timeout-minutes: "))
             .ok_or("missing always-step deadline")?
+            .strip_prefix("${{ matrix.group == 'contracts' && 22 || ")
+            .ok_or("restore deadline must retain ordinary branch")?
+            .trim_end_matches(" }}")
             .parse::<u64>()?;
-        assert!(restore_minutes * 60 > super::super::model::MAX_FINAL_RESTORE_SECONDS);
+        assert!(restore_minutes * 60 > super::super::model::ORDINARY_FINAL_RESTORE_SECONDS);
         assert!(arm.contains("--after \"$after\""));
         let overrides: Vec<_> = arm
             .lines()
@@ -291,7 +296,7 @@ mod tests {
             overrides,
             [
                 r#"if [ "${{ matrix.group }}" = pf ]; then after=1800; fi"#,
-                r#"if [ "${{ matrix.group }}" = contracts ]; then after=2220; fi"#
+                r#"if [ "${{ matrix.group }}" = contracts ]; then after=3180; fi"#
             ]
         );
         assert_eq!(deadlines[0], 18 * 60);
@@ -330,8 +335,10 @@ mod tests {
             .parse()?;
         assert_eq!(after, 30 * 60);
         assert!(after <= super::super::guard::MAX_ARM_SECONDS);
-        assert!(after > case_seconds + super::super::model::MAX_FINAL_RESTORE_SECONDS + 60);
-        assert!(after > run_minutes * 60 + super::super::model::MAX_FINAL_RESTORE_SECONDS + 60);
+        assert!(after > case_seconds + super::super::model::ORDINARY_FINAL_RESTORE_SECONDS + 60);
+        assert!(
+            after > run_minutes * 60 + super::super::model::ORDINARY_FINAL_RESTORE_SECONDS + 60
+        );
         let budget = &manifest.group_budgets["pf"];
         assert!(
             u64::from(budget.overhead_minutes) * 60 + after

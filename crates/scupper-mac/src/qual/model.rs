@@ -2,7 +2,16 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-pub(super) const MAX_FINAL_RESTORE_SECONDS: u64 = 240;
+pub(super) const MAX_FINAL_RESTORE_SECONDS: u64 = 600;
+pub(super) const ORDINARY_FINAL_RESTORE_SECONDS: u64 = 240;
+
+pub(super) fn max_final_restore_seconds(group: &str) -> u64 {
+    if group == "contracts" {
+        MAX_FINAL_RESTORE_SECONDS
+    } else {
+        ORDINARY_FINAL_RESTORE_SECONDS
+    }
+}
 
 /// A case result is evidence, not an automatic qualification promotion.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -159,7 +168,7 @@ impl Manifest {
                     available
                 };
                 minutes * 110 <= u64::from(available) * 100
-                    && minutes * 60 + MAX_FINAL_RESTORE_SECONDS <= u64::from(available) * 60
+                    && minutes * 60 + max_final_restore_seconds(group) <= u64::from(available) * 60
             })
     }
 }
@@ -225,7 +234,8 @@ mod tests {
         let manifest = Manifest::bundled()?;
         assert!(manifest.budgets_fit());
         assert_eq!(manifest.cell_budget_minutes - manifest.overhead_minutes, 18);
-        assert_eq!(MAX_FINAL_RESTORE_SECONDS, 240);
+        assert_eq!(MAX_FINAL_RESTORE_SECONDS, 600);
+        assert_eq!(max_final_restore_seconds("probe"), 240);
         assert_eq!(manifest.cases.len(), 35);
         let tools: Vec<_> = manifest
             .cases
@@ -414,7 +424,7 @@ mod tests {
             "group: [smoke, base, tool, tool-mutants, store, pf, pf-x, pf-x-stale, probe, probe-hijack, contracts]"
         ));
         assert!(native.contains(&format!(
-            "matrix.group == 'tool-mutants' && {} || matrix.group == 'pf' && 50 || 30",
+            "matrix.group == 'pf' && 80 || {}",
             budget.cell_budget_minutes
         )));
         assert!(native.contains("continue-on-error: ${{ matrix.group == 'probe-hijack' }}"));
@@ -497,7 +507,7 @@ mod tests {
             assert_eq!(case.minimum_iterations, iterations);
         }
         let step_minutes = |name: &str| -> Result<u64, Box<dyn std::error::Error>> {
-            Ok(workflow
+            let timeout = workflow
                 .split(&format!("- name: {name}"))
                 .nth(1)
                 .ok_or("missing recovery/export step")?
@@ -506,17 +516,23 @@ mod tests {
                 .ok_or("step boundary")?
                 .lines()
                 .find_map(|line| line.trim().strip_prefix("timeout-minutes: "))
-                .ok_or("step timeout")?
+                .ok_or("step timeout")?;
+            Ok(timeout
+                .strip_prefix("${{ matrix.group == 'contracts' && ")
+                .unwrap_or(timeout)
+                .split_whitespace()
+                .next()
+                .ok_or("step minutes")?
                 .parse()?)
         };
         let restore = step_minutes("Restore qualification state")?;
         let export = step_minutes("Stop dead-man and export evidence")?;
-        assert_eq!(restore, 10);
+        assert_eq!(restore, 22);
         assert_eq!(export, 1);
-        // Reserve setup and final artifact checks as well as both always steps.
-        assert_eq!(
-            6 * 60 + run + (restore + export + 1) * 60,
-            u64::from(budget.cell_budget_minutes) * 60
+        // The Python workflow test sums every conditional step for every group.
+        assert!(
+            41 * 60 + run + (restore + export + 4) * 60
+                <= u64::from(budget.cell_budget_minutes) * 60
         );
         assert!(restore * 60 > 2 * MAX_FINAL_RESTORE_SECONDS);
         assert!(include_str!("tool.rs").contains("\"contracts\" => 30 * 60"));
@@ -524,11 +540,11 @@ mod tests {
             cases + 60 <= 30 * 60,
             "case budgets and worker completion margin"
         );
-        assert!(after > run + MAX_FINAL_RESTORE_SECONDS + 60);
+        assert!(after > run + 2 * MAX_FINAL_RESTORE_SECONDS + 60);
         assert_eq!(after, super::super::guard::max_arm_seconds("contracts"));
         assert!(
             after + u64::from(budget.overhead_minutes) * 60
-                <= u64::from(budget.cell_budget_minutes) * 60
+                < u64::from(budget.cell_budget_minutes) * 60
         );
         assert!(manifest.budgets_fit());
         Ok(())
