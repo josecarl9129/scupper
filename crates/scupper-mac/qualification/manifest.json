@@ -237,15 +237,15 @@
     {
       "id": "Q-DESC-HIDDEN-D1",
       "group": "contracts",
-      "minimum_iterations": 9,
-      "budget_minutes": 3,
+      "minimum_iterations": 12,
+      "budget_minutes": 4,
       "supported_assumptions": []
     },
     {
       "id": "Q-DESC-HIDDEN-D2",
       "group": "contracts",
-      "minimum_iterations": 9,
-      "budget_minutes": 3,
+      "minimum_iterations": 12,
+      "budget_minutes": 5,
       "supported_assumptions": []
     },
     {
@@ -266,7 +266,7 @@
       "overhead_minutes": 46
     },
     "contracts": {
-      "cell_budget_minutes": 100,
+      "cell_budget_minutes": 103,
       "overhead_minutes": 46
     }
   }

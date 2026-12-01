@@ -484,13 +484,17 @@ impl super::super::desc_hidden::Io for Session<'_> {
     fn build(&self) -> std::result::Result<pftext::Build, SysError> {
         pftext::Build::system()
     }
-    fn enumerate(&mut self, path: &str) -> std::result::Result<Option<Vec<String>>, String> {
+    fn enumerate(
+        &mut self,
+        path: &str,
+        cap: u32,
+    ) -> std::result::Result<Option<Vec<String>>, String> {
         let result =
-            scupper_darwin::qual_pf_rulesets_with_cap(path, 256).map_err(|error| error.to_string());
+            scupper_darwin::qual_pf_rulesets_with_cap(path, cap).map_err(|error| error.to_string());
         write_json(
             self.out,
             &format!("{}.json", unique("desc-hidden-kernel")),
-            &json!({"path":path,"cap":256,"result":result}),
+            &json!({"path":path,"cap":cap,"result":result}),
         )
         .map_err(|error| error.to_string())?;
         result
@@ -509,8 +513,10 @@ fn hidden(out: &Path, result: &mut CaseResult, depth: usize) -> Result<()> {
     let artifact = format!("desc-hidden-d{depth}.json");
     let start = Instant::now();
     let deadline = start
-        + Duration::from_secs(desc_hidden::OBSERVATION_SECONDS + desc_hidden::CLEANUP_SECONDS);
-    let observation_deadline = start + Duration::from_secs(desc_hidden::OBSERVATION_SECONDS);
+        + Duration::from_secs(
+            desc_hidden::observation_seconds(depth) + desc_hidden::CLEANUP_SECONDS,
+        );
+    let observation_deadline = start + Duration::from_secs(desc_hidden::observation_seconds(depth));
     let mut names = FixtureNames::new();
     let mut rows = Vec::new();
     write_json(out, &artifact, &rows).map_err(|error| {
@@ -520,7 +526,7 @@ fn hidden(out: &Path, result: &mut CaseResult, depth: usize) -> Result<()> {
     })?;
     desc_hidden::campaign(&[depth], |depth, route| -> Result<Option<Value>> {
         if observation_deadline.saturating_duration_since(Instant::now())
-            < Duration::from_secs(desc_hidden::SAMPLE_RESERVE_SECONDS)
+            < Duration::from_secs(desc_hidden::sample_reserve(depth, route))
         {
             return Ok(None);
         }
@@ -544,6 +550,8 @@ fn hidden(out: &Path, result: &mut CaseResult, depth: usize) -> Result<()> {
         };
         row["fresh_calls"] = json!(fresh_calls);
         row["duration_ms"] = json!(sample_start.elapsed().as_millis());
+        row["reserved_sample_seconds"] = json!(desc_hidden::sample_reserve(depth, route));
+        row["duration_scope"] = json!("freshness, setup, ancestor inventories, both reads and cleanup; excludes this row write");
         rows.push(row.clone());
         result.iterations += 1;
         result.verdict = desc_hidden::verdict(&rows);

@@ -664,12 +664,10 @@ pub(super) fn cleanup_paths(
 /// Replace the exact reserved name through its parent. Retain every refused
 /// attempt; the final direct class reads decide whether content was removed.
 fn cleanup_hidden(io: &mut impl Io, calls: &mut Vec<Evidence>, parent: &str, path: &str) {
-    for source in [
-        "anchor \"_pf\" {\n}\n",
-        "nat-anchor \"_pf\" {\n}\n",
-        "dummynet-anchor \"_pf\" {\n}\n",
-    ] {
-        let _ = load(io, calls, parent, source);
+    let name = path.rsplit('/').next().unwrap_or_default();
+    for class in ["anchor", "nat-anchor", "dummynet-anchor"] {
+        let source = format!("{class} \"{name}\" {{\n}}\n");
+        let _ = load(io, calls, parent, &source);
     }
     // Table commands have a separate creation/removal route.
     let _ = command(
@@ -705,7 +703,10 @@ fn cleanup_paths_mode(
             continue;
         }
         changed = true;
-        if let Some(parent) = path.strip_suffix("/_pf") {
+        if let Some((parent, _)) = path
+            .rsplit_once('/')
+            .filter(|_| path.split('/').any(|name| matches!(name, "_pf" | "_x")))
+        {
             cleanup_hidden(io, &mut calls, parent, path);
         } else if let Some((parent, _)) = path.split_once("/_") {
             for source in anonymous_cleanup_sources() {
@@ -791,6 +792,12 @@ impl<C: pfanchor::Commands> pfanchor::Commands for StepBudget<C> {
     }
     fn descendants_reviewed(&self) -> Result<bool, SysError> {
         self.inner.descendants_reviewed()
+    }
+    fn kernel_census_reviewed(&self) -> Result<bool, SysError> {
+        self.inner.kernel_census_reviewed()
+    }
+    fn kernel_children(&mut self, path: &str) -> Result<Option<Vec<String>>, SysError> {
+        self.inner.kernel_children(path)
     }
     fn call(
         &mut self,

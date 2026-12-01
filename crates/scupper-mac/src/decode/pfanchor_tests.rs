@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 use super::*;
-use std::collections::VecDeque;
+use std::{collections::VecDeque, fmt::Write as _};
 
 #[test]
 fn paths_accept_exactly_two_safe_components() {
@@ -190,11 +190,15 @@ struct Script {
     recursive: bool,
     build: &'static str,
     rows: VecDeque<(Vec<String>, Result<Text, SysError>)>,
+    kernel: std::collections::BTreeMap<String, Option<Vec<String>>>,
+    last_inventory: Option<String>,
 }
 impl Script {
     fn new(rows: Vec<(&[&str], Result<Text, SysError>)>) -> Self {
         Self {
             recursive: false,
+            kernel: std::collections::BTreeMap::new(),
+            last_inventory: None,
             build: "24H232",
             rows: rows
                 .into_iter()
@@ -219,6 +223,36 @@ impl Commands for Script {
         Ok(self.recursive)
     }
 
+    fn kernel_children(&mut self, path: &str) -> Result<Option<Vec<String>>, SysError> {
+        if self.last_inventory.as_deref() == Some(path) {
+            return Ok(self.kernel.get(path).cloned().unwrap());
+        }
+        // Existing command fixtures model agreeing inventories; preserve the last
+        // inventory for the post-class census after its CLI row is consumed.
+        if let Some((_, result)) = self
+            .rows
+            .iter()
+            .find(|(args, _)| args == &["-a", path, "-sA"])
+        {
+            let names = match result {
+                Ok(Text::Present(text)) => Some(
+                    inventory_at(text, path)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect(),
+                ),
+                Ok(Text::MissingParent(_)) => None,
+                _ => Some(vec![]),
+            };
+            self.kernel.insert(path.into(), names);
+        } else if self.rows.front().is_some_and(|(args, result)| {
+            args == &["-a", path, "-sr"] && result == &Ok(Text::Missing)
+        }) {
+            self.kernel.insert(path.into(), None);
+        }
+        self.kernel.get(path).cloned().ok_or(SysError::Unknown)
+    }
     fn call(&mut self, _: Operation, args: &[&str], input: &[u8]) -> Result<Text, SysError> {
         assert_eq!(input, &[] as &[u8]);
         assert!(!self.rows.is_empty());
@@ -227,6 +261,22 @@ impl Commands for Script {
             .pop_front()
             .expect("asserted a required command row");
         assert_eq!(args, expected);
+        if args.len() == 3 && args[2] == "-sA" {
+            let names = match &result {
+                Ok(Text::Present(text)) => Some(
+                    inventory_at(text, args[1])
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect(),
+                ),
+                Ok(Text::MissingParent(_)) => None,
+                _ => Some(vec![]),
+            };
+            self.kernel.insert(args[1].into(), names);
+            self.last_inventory = Some(args[1].into());
+        }
+
         result
     }
 }
@@ -253,6 +303,7 @@ fn absence_needs_parent_then_nonexistent_rules_agreement() {
             ),
             (&["-a", "scupper-qual/scupper", "-sr"], filter),
         ]);
+        io.kernel.insert(path().as_str().into(), None);
         assert_eq!(read(&mut io, &path()).is_ok(), absent);
         io.done();
     }
@@ -316,6 +367,7 @@ fn present_empty_is_none_and_every_extra_class_is_checked() {
             rows.truncate(index + 1);
             rows[index].1 = bad;
             let mut io = Script::new(rows);
+            io.kernel.insert(path().as_str().into(), Some(vec![]));
             assert!(read(&mut io, &path()).is_err());
             io.done();
         }
@@ -526,24 +578,69 @@ fn unsupported_build_load_and_remove_spawn_no_commands() {
     }
 }
 
+type Census = Result<Option<Vec<String>>, SysError>;
+
 #[derive(Default)]
 struct Tree {
     recursive: bool,
+    build: Option<&'static str>,
+    census_reviewed: Option<bool>,
+    tables: BTreeSet<String>,
+    missing: BTreeSet<String>,
+    cli: std::collections::BTreeMap<String, Text>,
+    censuses: std::collections::BTreeMap<String, VecDeque<Census>>,
+    kernel_calls: Vec<String>,
     nodes: std::collections::BTreeMap<String, (String, Vec<String>)>,
     calls: Vec<Vec<String>>,
     bad: Option<(&'static str, Result<Text, SysError>)>,
 }
 impl Commands for Tree {
     fn build(&self) -> Result<Build, SysError> {
-        Ok(Build::fixture("24H232"))
+        Ok(Build::fixture(self.build.unwrap_or("24H232")))
     }
     fn descendants_reviewed(&self) -> Result<bool, SysError> {
         Ok(self.recursive)
+    }
+    fn kernel_census_reviewed(&self) -> Result<bool, SysError> {
+        Ok(self
+            .census_reviewed
+            .unwrap_or(kernel_census_reviewed(&self.build()?)))
+    }
+    fn kernel_children(&mut self, path: &str) -> Result<Option<Vec<String>>, SysError> {
+        self.kernel_calls.push(path.into());
+        if let Some(rows) = self.censuses.get_mut(path)
+            && let Some(result) = rows.pop_front()
+        {
+            return result;
+        }
+        if path == "scupper-qual" {
+            return Ok(Some(vec!["scupper".into()]));
+        }
+        self.nodes
+            .get(path)
+            .map(|(_, children)| {
+                Some(
+                    children
+                        .iter()
+                        .map(|name| {
+                            name.strip_prefix(&format!("{path}/"))
+                                .unwrap_or(name)
+                                .to_owned()
+                        })
+                        .collect(),
+                )
+            })
+            .ok_or(SysError::Unknown)
     }
     fn call(&mut self, op: Operation, args: &[&str], _: &[u8]) -> Result<Text, SysError> {
         self.calls.push(args.iter().map(|s| (*s).into()).collect());
         let path = args[1];
         let flag = args[2];
+        if flag == "-sA"
+            && let Some(text) = self.cli.get(path)
+        {
+            return Ok(text.clone());
+        }
         if path == "scupper-qual" {
             return text("  scupper-qual/scupper\n");
         }
@@ -553,14 +650,25 @@ impl Commands for Tree {
         {
             return result.clone();
         }
-        let (filter, children) = self.nodes.get(path).cloned().unwrap_or_default();
+        if self.missing.contains(path) {
+            return if flag == "-sr" {
+                Ok(Text::Missing)
+            } else {
+                Err(SysError::Unknown)
+            };
+        }
+        let (filter, children) = self.nodes.get(path).cloned().ok_or(SysError::Unknown)?;
         let out = match flag {
-            "-sA" => children.iter().fold(String::new(), |mut text, child| {
-                text.push_str("  ");
-                text.push_str(child);
-                text.push('\n');
-                text
-            }),
+            "-sA" => children
+                .iter()
+                .filter(|child| !child.rsplit('/').next().unwrap().starts_with('_'))
+                .fold(String::new(), |mut text, child| {
+                    text.push_str("  ");
+                    text.push_str(child);
+                    text.push('\n');
+                    text
+                }),
+            "-sT" if self.tables.contains(path) => "q\n".into(),
             "-sr" => filter,
             "-F" => {
                 self.nodes.entry(path.into()).or_default().0.clear();
@@ -588,6 +696,7 @@ fn tree(recursive: bool, chain: usize) -> Tree {
         io.nodes.entry(parent).or_default().1.push(child.clone());
         parent = child;
     }
+    io.nodes.entry(parent).or_default();
     io
 }
 #[test]
@@ -635,9 +744,13 @@ fn descendant_absence_requires_review_and_complete_empty_subtree() {
         assert!(read(&mut io, &path()).is_err());
         for count in [63, 64] {
             let mut io = tree(recursive, 0);
-            io.nodes.entry(path().as_str().into()).or_default().1 = (0..count)
+            let children = (0..count)
                 .map(|n| format!("scupper-qual/scupper/c{n}"))
-                .collect();
+                .collect::<Vec<_>>();
+            for child in &children {
+                io.nodes.entry(child.clone()).or_default();
+            }
+            io.nodes.entry(path().as_str().into()).or_default().1 = children;
             assert_eq!(read(&mut io, &path()).is_ok(), recursive && count == 63);
         }
     }
@@ -676,6 +789,9 @@ fn unsupported_build_only_canonical_owned_lockdown_attempts_one_load() {
     impl Commands for LoadIo {
         fn build(&self) -> Result<Build, SysError> {
             Ok(Build::fixture("unreviewed"))
+        }
+        fn kernel_children(&mut self, _: &str) -> Result<Option<Vec<String>>, SysError> {
+            panic!("unexpected kernel census");
         }
         fn call(&mut self, _: Operation, _: &[&str], _: &[u8]) -> Result<Text, SysError> {
             panic!("unexpected qualified command");
@@ -741,7 +857,14 @@ fn descendant_depth_bound_precedes_component_limit() {
     let mut io = tree(true, 1);
     let mut count = 1;
     assert_eq!(
-        empty_classes(&mut io, path().as_str(), 8, &mut count, true),
+        empty_classes(
+            &mut io,
+            path().as_str(),
+            8,
+            &mut count,
+            true,
+            &BTreeSet::from(["child".into()])
+        ),
         Err(SysError::Failed("descendant bound exceeded"))
     );
     assert!(!io.calls.iter().any(|args| args[1].ends_with("/child")));
@@ -859,10 +982,9 @@ fn owned_two_component_depth_is_limited_by_inventory_grammar() {
     );
 }
 
-/// Current gap measured by Q-DESC-HIDDEN: text inventory omits reserved _pf
-/// even when a direct read would return populated filter content.
+/// The kernel census closes the hidden-filter gap measured by Q-DESC-HIDDEN.
 #[test]
-fn hidden_pf_child_is_not_seen_by_text_inventory() {
+fn hidden_filter_child_is_rejected_despite_empty_text_inventory() {
     for recursive in [false, true] {
         for depth in [1, 2] {
             let mut io = tree(recursive, depth - 1);
@@ -872,19 +994,291 @@ fn hidden_pf_child_is_not_seen_by_text_inventory() {
                 format!("{}/child", path().as_str())
             };
             let hidden = format!("{parent}/_pf");
-            // Deliberately omit _pf from the simulated -sA output.
+            // The CLI hides _pf while the kernel reports it.
+            io.nodes.entry(parent).or_default().1.push(hidden.clone());
             io.nodes.entry(hidden.clone()).or_default().0 = "block all\n".into();
-            let expected = if depth == 2 && !recursive {
+            assert_eq!(
+                read(&mut io, &path()),
                 Err(SysError::Failed("foreign content in owned anchor"))
-            } else {
-                Ok(None)
-            };
-            assert_eq!(read(&mut io, &path()), expected);
-            assert!(!io.calls.iter().any(|args| args.get(1) == Some(&hidden)));
+            );
+            assert_eq!(
+                io.calls.iter().any(|args| args.get(1) == Some(&hidden)),
+                recursive
+            );
             assert_eq!(
                 io.call(Operation::Filter, &["-a", &hidden, "-sr"], &[]),
                 text("block all\n")
             );
         }
     }
+}
+
+#[test]
+fn hidden_table_at_both_depths_never_reports_success() {
+    for build in ["24H232", "25G332"] {
+        for recursive in [false, true] {
+            for depth in [1, 2] {
+                for policy in ["", "block all\n"] {
+                    let mut io = hidden_tree(recursive, depth);
+                    io.build = Some(build);
+                    io.nodes.entry(path().as_str().into()).or_default().0 = policy.into();
+                    let target = if depth == 1 {
+                        "scupper-qual/scupper/_pf"
+                    } else {
+                        "scupper-qual/scupper/child/_pf"
+                    };
+                    io.tables.insert(target.into());
+                    assert_eq!(
+                        read(&mut io, &path()),
+                        Err(SysError::Failed("foreign content in owned anchor"))
+                    );
+                    if recursive {
+                        assert!(io.calls.iter().any(|args| args == &["-a", target, "-sT"]));
+                    }
+                }
+            }
+        }
+    }
+}
+fn hidden_tree(recursive: bool, depth: usize) -> Tree {
+    let mut io = tree(recursive, depth - 1);
+    let parent = if depth == 1 {
+        path().as_str().to_owned()
+    } else {
+        format!("{}/child", path().as_str())
+    };
+    io.nodes.entry(format!("{parent}/_pf")).or_default();
+    io.nodes
+        .entry(parent.clone())
+        .or_default()
+        .1
+        .push(format!("{parent}/_pf"));
+    io
+}
+#[test]
+fn hidden_empty_child_requires_review_and_is_read_recursively() {
+    for depth in [1, 2] {
+        let mut io = hidden_tree(false, depth);
+        assert_eq!(
+            read(&mut io, &path()),
+            Err(SysError::Failed("foreign content in owned anchor"))
+        );
+        let mut io = hidden_tree(true, depth);
+        assert_eq!(read(&mut io, &path()), Ok(None));
+        let target = if depth == 1 {
+            "scupper-qual/scupper/_pf"
+        } else {
+            "scupper-qual/scupper/child/_pf"
+        };
+        for flag in ["-sr", "-sn", "-sT", "-sA", "-sd"] {
+            assert!(io.calls.iter().any(|args| args == &["-a", target, flag]));
+        }
+        assert_eq!(
+            io.kernel_calls
+                .iter()
+                .filter(|path| *path == target)
+                .count(),
+            2
+        );
+    }
+}
+#[test]
+fn visible_inventory_disagreement_and_missing_in_one_parent_are_unknown() {
+    for parent in [
+        "scupper-qual",
+        "scupper-qual/scupper",
+        "scupper-qual/scupper/child",
+    ] {
+        for cli in ["", "  wrong/name\n"] {
+            let mut io = tree(true, 2);
+            io.cli.insert(parent.into(), Text::Present(cli.into()));
+            assert_eq!(read(&mut io, &path()), Err(SysError::Unknown));
+        }
+    }
+    for cli_missing in [false, true] {
+        let mut io = tree(false, 0);
+        if cli_missing {
+            io.cli.insert(
+                "scupper-qual".into(),
+                Text::MissingParent("scupper-qual".into()),
+            );
+        } else {
+            io.censuses
+                .insert("scupper-qual".into(), VecDeque::from([Ok(None)]));
+        }
+        assert_eq!(read(&mut io, &path()), Err(SysError::Unknown));
+    }
+    // Even a listed underscore name is a disagreement: the reviewed CLI hides it.
+    let mut io = hidden_tree(true, 1);
+    io.cli.insert(
+        path().as_str().into(),
+        Text::Present("  scupper-qual/scupper/_pf\n".into()),
+    );
+    assert_eq!(read(&mut io, &path()), Err(SysError::Unknown));
+}
+#[test]
+fn owned_census_change_after_class_reads_is_unknown() {
+    for after in [None, Some(vec!["_pf".into()]), Some(vec!["visible".into()])] {
+        let mut io = tree(false, 0);
+        io.censuses.insert(
+            path().as_str().into(),
+            VecDeque::from([Ok(Some(vec![])), Ok(after)]),
+        );
+        assert_eq!(read(&mut io, &path()), Err(SysError::Unknown));
+        assert!(
+            io.calls
+                .iter()
+                .any(|args| args == &["-a", path().as_str(), "-sd"])
+        );
+    }
+    let mut io = tree(true, 1);
+    io.censuses.insert(
+        "scupper-qual/scupper/child".into(),
+        VecDeque::from([Ok(Some(vec![])), Ok(Some(vec!["_pf".into()]))]),
+    );
+    assert_eq!(read(&mut io, &path()), Err(SysError::Unknown));
+}
+#[test]
+fn census_errno_overflow_and_invalid_names_are_unknown() {
+    for parent in ["scupper-qual", "scupper-qual/scupper"] {
+        // The command boundary maps ioctl errno and child-cap overflow to Unknown.
+        for failure in [
+            Err(SysError::Unknown),
+            Ok(Some(vec!["bad/name".into()])),
+            Ok(Some(vec!["x".into(), "x".into()])),
+            Ok(Some(vec!["..".into()])),
+            Ok(Some(vec!["x".repeat(64)])),
+        ] {
+            let mut io = tree(false, 0);
+            io.censuses.insert(parent.into(), VecDeque::from([failure]));
+            assert_eq!(read(&mut io, &path()), Err(SysError::Unknown));
+        }
+    }
+    let mut io = tree(false, 0);
+    io.censuses.insert(
+        path().as_str().into(),
+        VecDeque::from([Ok(Some(vec![])), Err(SysError::Unknown)]),
+    );
+    assert_eq!(read(&mut io, &path()), Err(SysError::Unknown));
+}
+#[test]
+fn text_review_precedes_census_review_before_commands_or_census() {
+    for (build, census_reviewed, expected) in [
+        ("unreviewed", None, UNSUPPORTED_BUILD),
+        ("unreviewed", Some(false), UNSUPPORTED_BUILD),
+        ("unreviewed", Some(true), UNSUPPORTED_BUILD),
+        ("24H232", Some(false), SysError::Unknown),
+        ("25G332", Some(false), SysError::Unknown),
+    ] {
+        let mut io = tree(false, 0);
+        io.build = Some(build);
+        io.census_reviewed = census_reviewed;
+        assert_eq!(read(&mut io, &path()), Err(expected));
+        assert_eq!(io.calls, Vec::<Vec<String>>::new());
+        assert_eq!(io.kernel_calls, Vec::<String>::new());
+    }
+}
+
+#[test]
+fn owned_hidden_name_presence_comes_from_kernel_parent() {
+    let hidden = AnchorPath::new("scupper-qual/_owned").unwrap();
+    for populated in [false, true] {
+        let mut io = tree(false, 0);
+        io.cli
+            .insert("scupper-qual".into(), Text::Present(String::new()));
+        io.censuses.insert(
+            "scupper-qual".into(),
+            VecDeque::from([Ok(Some(vec!["_owned".into()]))]),
+        );
+        io.nodes.entry(hidden.as_str().into()).or_default();
+        if populated {
+            io.tables.insert(hidden.as_str().into());
+        }
+        assert_eq!(
+            read(&mut io, &hidden),
+            if populated {
+                Err(SysError::Failed("foreign content in owned anchor"))
+            } else {
+                Ok(None)
+            }
+        );
+    }
+}
+
+#[test]
+fn absent_owned_path_rejects_kernel_presence_on_either_take() {
+    for (first, second, takes) in [
+        (Some(vec![]), None, 1),
+        (None, Some(vec![]), 2),
+        (None, None, 2),
+    ] {
+        let expected = if first.is_some() || second.is_some() {
+            Err(SysError::Unknown)
+        } else {
+            Ok(None)
+        };
+        let mut io = tree(false, 0);
+        io.cli
+            .insert("scupper-qual".into(), Text::Present(String::new()));
+        io.censuses
+            .insert("scupper-qual".into(), VecDeque::from([Ok(Some(vec![]))]));
+        io.missing.insert(path().as_str().into());
+        io.censuses.insert(
+            path().as_str().into(),
+            VecDeque::from([Ok(first), Ok(second)]),
+        );
+        assert_eq!(read(&mut io, &path()), expected);
+        assert_eq!(
+            io.kernel_calls
+                .iter()
+                .filter(|p| *p == path().as_str())
+                .count(),
+            takes
+        );
+        assert_eq!(io.calls.last().unwrap(), &["-a", path().as_str(), "-sr"]);
+    }
+}
+
+#[test]
+fn cli_only_child_is_unknown_at_each_inventory_level() {
+    for parent in [
+        "scupper-qual",
+        "scupper-qual/scupper",
+        "scupper-qual/scupper/child",
+    ] {
+        let mut io = tree(true, 2);
+        let Text::Present(mut listing) = io
+            .call(Operation::Inventory, &["-a", parent, "-sA"], &[])
+            .unwrap()
+        else {
+            panic!("expected modelled inventory");
+        };
+        writeln!(&mut listing, "  {parent}/cli-only").unwrap();
+        io.calls.clear();
+        io.cli.insert(parent.into(), Text::Present(listing));
+        assert_eq!(read(&mut io, &path()), Err(SysError::Unknown));
+        assert!(!io.calls.iter().any(|args| args[1].ends_with("/cli-only")));
+    }
+}
+
+#[test]
+fn unmodelled_paths_are_errors_in_test_commands_and_censuses() {
+    let mut io = tree(true, 0);
+    assert_eq!(
+        io.kernel_children("scupper-qual/unmodelled"),
+        Err(SysError::Unknown)
+    );
+    assert_eq!(
+        io.call(
+            Operation::Filter,
+            &["-a", "scupper-qual/unmodelled", "-sr"],
+            &[]
+        ),
+        Err(SysError::Unknown)
+    );
+    let mut io = Script::new(vec![]);
+    assert_eq!(
+        io.kernel_children("scupper-qual/unmodelled"),
+        Err(SysError::Unknown)
+    );
 }

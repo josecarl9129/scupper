@@ -1,4 +1,4 @@
-//! Qualification-only `pfioc_ruleset` layout pin against XNU-published constants.
+//! Read-only `pfioc_ruleset` layout pin against XNU-published constants.
 //! Apple XNU `bsd/net/pfvar.h`: `nr`, `path[MAXPATHLEN]`, `name[PF_ANCHOR_NAME_SIZE]`.
 //! <https://github.com/apple-oss-distributions/xnu/blob/main/bsd/net/pfvar.h>
 #[repr(C)]
@@ -152,6 +152,66 @@ mod tests {
                 assert_eq!(row_reads, count);
             }
         }
+    }
+    #[test]
+    fn hidden_names_are_included_and_sorted() {
+        let mut counts = 0;
+        let result = enumerate("fixture", 64, |command, request| {
+            if command == GET_RULESETS {
+                counts += 1;
+                request.nr = 2;
+            } else {
+                let name: &[u8] = if request.nr == 0 { b"visible" } else { b"_pf" };
+                request.name[..name.len()].copy_from_slice(name);
+            }
+            Ok(())
+        });
+        assert_eq!(result, Ok(Some(vec!["_pf".into(), "visible".into()])));
+        assert_eq!(counts, 2);
+    }
+    #[test]
+    fn count_change_and_invalid_or_duplicate_names_fail() {
+        let mut counts = 0;
+        assert_eq!(
+            enumerate("fixture", 64, |_, request| {
+                counts += 1;
+                request.nr = counts - 1;
+                Ok(())
+            }),
+            Err(CensusError::Changed)
+        );
+        for name in [
+            b"".as_slice(),
+            b".",
+            b"..",
+            b"bad/name",
+            b"a b",
+            b"\xff",
+            &[b'x'; 64],
+        ] {
+            assert_eq!(
+                enumerate("fixture", 64, |command, request| {
+                    if command == GET_RULESETS {
+                        request.nr = 1;
+                    } else {
+                        request.name[..name.len()].copy_from_slice(name);
+                    }
+                    Ok(())
+                }),
+                Err(CensusError::Invalid)
+            );
+        }
+        assert_eq!(
+            enumerate("fixture", 64, |command, request| {
+                if command == GET_RULESETS {
+                    request.nr = 2;
+                } else {
+                    request.name[0] = b'x';
+                }
+                Ok(())
+            }),
+            Err(CensusError::Invalid)
+        );
     }
     #[test]
     fn xnu_published_layout_pin_and_darwin_ioctl_encoding() {

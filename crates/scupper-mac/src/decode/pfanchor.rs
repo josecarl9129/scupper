@@ -83,19 +83,22 @@ pub enum Text {
 /// Exact load warning preceding the ALTQ preamble on both reviewed builds.
 pub const LOAD_WARNING: &[u8] = b"pfctl: Use of -f option, could result in flushing of rules\npresent in the main ruleset added by the system at startup.\nSee /etc/pf.conf for further details.\n\n";
 
-/// Reviewed text and descendant coverage are separate per-build decisions.
+/// Text, kernel census and descendant coverage are separate per-build decisions.
 struct Review {
     build: &'static str,
     descendants_reviewed: bool,
+    kernel_census_reviewed: bool,
 }
 const REVIEWS: [Review; 2] = [
     Review {
         build: "24H232",
         descendants_reviewed: false,
+        kernel_census_reviewed: true,
     },
     Review {
         build: "25G332",
         descendants_reviewed: false,
+        kernel_census_reviewed: true,
     },
 ];
 /// Text review status grants no enforcement qualification.
@@ -107,6 +110,12 @@ pub(crate) fn descendants_reviewed(build: &Build) -> bool {
     REVIEWS
         .iter()
         .any(|row| row.build == build.as_str() && row.descendants_reviewed)
+}
+/// Kernel layout and census semantics are reviewed independently of traversal.
+pub(crate) fn kernel_census_reviewed(build: &Build) -> bool {
+    REVIEWS
+        .iter()
+        .any(|row| row.build == build.as_str() && row.kernel_census_reviewed)
 }
 fn require_review(io: &impl Commands) -> Result<(), SysError> {
     if !reviewed(&io.build()?) {
@@ -324,6 +333,22 @@ pub trait Commands {
         Ok(descendants_reviewed(&self.build()?))
     }
 
+    /// Separate kernel-census review gate; test I/O can model a text-only row.
+    ///
+    /// # Errors
+    /// Missing or incomplete OS build identity.
+    fn kernel_census_reviewed(&self) -> Result<bool, SysError> {
+        Ok(kernel_census_reviewed(&self.build()?))
+    }
+
+    /// Read the bounded kernel child census, including underscore-prefixed names.
+    /// None means the initial count identified a missing parent.
+    ///
+    /// # Errors
+    /// Every errno, overflow, invalid name or changed census is Unknown.
+    /// The shared caller deadline still applies.
+    fn kernel_children(&mut self, path: &str) -> Result<Option<Vec<String>>, SysError>;
+
     /// Attempt emergency source load, returning only a diagnostic exit code.
     /// This is never qualification; the caller must validate the owned path and
     /// canonical Lockdown bytes first and must return Unknown even on rc 0.
@@ -340,17 +365,32 @@ pub trait Commands {
     /// Unknown/incomplete/unreviewed results are never empty.
     fn call(&mut self, op: Operation, args: &[&str], input: &[u8]) -> Result<Text, SysError>;
 }
-/// Independent read using the parent inventory and corroborating rules read.
-/// Foreign writers are assumed quiescent during Leave. Enumeration is not a
-/// snapshot; repeated scans only mitigate concurrent changes.
+/// Read committed (active) configuration at or under the owned path, assuming
+/// no other writer changes that subtree during the read. None means no active
+/// filter/scrub, nat/rdr/binat, tables or dummynet configuration; empty retained
+/// anchors count as absent. Uncommitted transaction rulesets, inactive tables,
+/// runtime states and source-tracking nodes are outside this contract.
+/// Kernel censuses include hidden children and must agree with complete CLI
+/// inventories after removing underscore-prefixed names from the kernel list.
+/// Reviewed production builds reject every child. A separately reviewed recursive
+/// row can accept empty descendants within the depth/count bounds. Repeated
+/// censuses mitigate concurrent change; they do not provide a snapshot.
 ///
 /// # Errors
-/// Any incomplete or inconsistent result, including foreign content.
+/// Any incomplete, unreviewed or inconsistent result, including foreign content.
 pub fn read(io: &mut impl Commands, path: &AnchorPath) -> Result<Option<String>, SysError> {
+    require_review(io)?;
+    if !io.kernel_census_reviewed()? {
+        return Err(SysError::Unknown);
+    }
     let parent = io.call(Operation::Inventory, &["-a", path.parent(), "-sA"], &[])?;
-    let present = match parent {
-        Text::Present(text) => inventory_at(&text, path.parent())?.contains(path.child()),
-        Text::MissingParent(parent) if parent == path.parent() => {
+    let parent_children = census(io, path.parent())?;
+    let present = match (parent, parent_children) {
+        (Text::Present(text), Some(children)) => {
+            agree(&text, path.parent(), &children)?;
+            children.contains(path.child())
+        }
+        (Text::MissingParent(parent), None) if parent == path.parent() => {
             let Text::Present(root) = io.call(Operation::Inventory, &["-sA"], &[])? else {
                 return Err(SysError::Unknown);
             };
@@ -361,17 +401,47 @@ pub fn read(io: &mut impl Commands, path: &AnchorPath) -> Result<Option<String>,
         }
         _ => return Err(SysError::Unknown),
     };
+    let children = census(io, path.as_str())?;
     let filter = io.call(Operation::Filter, &["-a", path.as_str(), "-sr"], &[])?;
-    match (present, filter) {
-        (false, Text::Missing) => Ok(None),
-        (true, Text::Present(text)) => {
+    match (present, filter, children) {
+        (false, Text::Missing, None) => {
+            if census(io, path.as_str())?.is_some() {
+                return Err(SysError::Unknown);
+            }
+            Ok(None)
+        }
+        (true, Text::Present(text), Some(children)) => {
             let mut count = 1;
             let recursive = io.descendants_reviewed()?;
-            empty_classes(io, path.as_str(), 0, &mut count, recursive)?;
+            empty_classes(io, path.as_str(), 0, &mut count, recursive, &children)?;
             Ok((!text.is_empty()).then_some(text))
         }
         _ => Err(SysError::Unknown),
     }
+}
+fn census(io: &mut impl Commands, path: &str) -> Result<Option<BTreeSet<String>>, SysError> {
+    io.kernel_children(path)?
+        .map(|children| {
+            let count = children.len();
+            let names: BTreeSet<_> = children.into_iter().collect();
+            if names.len() != count || !names.iter().all(|name| component(name) && name.len() < 64)
+            {
+                return Err(SysError::Unknown);
+            }
+            Ok(names)
+        })
+        .transpose()
+}
+fn agree(text: &str, path: &str, children: &BTreeSet<String>) -> Result<(), SysError> {
+    let visible = children
+        .iter()
+        .filter(|name| !name.starts_with('_'))
+        .map(String::as_str)
+        .collect();
+    if inventory_at(text, path)? != visible {
+        return Err(SysError::Unknown);
+    }
+    Ok(())
 }
 // Only immediate children with exact, strictly owned paths can be traversed.
 fn empty_classes(
@@ -380,23 +450,23 @@ fn empty_classes(
     depth: usize,
     count: &mut usize,
     recursive: bool,
+    children: &BTreeSet<String>,
 ) -> Result<(), SysError> {
-    let mut children = BTreeSet::new();
     for flag in ["-sn", "-sT", "-sA", "-sd"] {
         let op = match flag {
             "-sd" => Operation::DummynetShow,
-            "-sA" if recursive => Operation::Inventory,
+            "-sA" => Operation::Inventory,
             _ => Operation::Extra,
         };
         let extra = io.call(op, &["-a", path, flag], &[])?;
-        if flag == "-sA" && recursive {
+        if flag == "-sA" {
             let Text::Present(text) = extra else {
                 return Err(SysError::Unknown);
             };
-            children = inventory_at(&text, path)?
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
+            agree(&text, path, children)?;
+            if !recursive && !children.is_empty() {
+                return Err(SysError::Failed("foreign content in owned anchor"));
+            }
         } else if extra != Text::Present(String::new()) {
             return Err(SysError::Failed("foreign content in owned anchor"));
         }
@@ -409,11 +479,15 @@ fn empty_classes(
             return Err(SysError::Failed("descendant bound exceeded"));
         }
         let child = format!("{path}/{child}");
+        let descendants = census(io, &child)?.ok_or(SysError::Unknown)?;
         if io.call(Operation::Filter, &["-a", &child, "-sr"], &[])? != Text::Present(String::new())
         {
             return Err(SysError::Failed("foreign content in owned anchor"));
         }
-        empty_classes(io, &child, depth + 1, count, recursive)?;
+        empty_classes(io, &child, depth + 1, count, recursive, &descendants)?;
+    }
+    if census(io, path)?.as_ref() != Some(children) {
+        return Err(SysError::Unknown);
     }
     Ok(())
 }

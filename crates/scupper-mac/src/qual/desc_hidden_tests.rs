@@ -55,8 +55,9 @@ impl ControlIo for Fake {
                 call.exit_code = Some(1);
                 return Ok(call);
             }
-            let target = if source.contains("\"_pf\"") {
-                format!("{path}/_pf")
+            let target = if let Some((_, tail)) = source.split_once("anchor \"") {
+                let name = tail.split('"').next().unwrap();
+                format!("{path}/{name}")
             } else {
                 path.into()
             };
@@ -106,7 +107,7 @@ impl ControlIo for Fake {
                     .filter(|child| {
                         child
                             .rsplit_once('/')
-                            .is_some_and(|(p, name)| p == path && name != "_pf")
+                            .is_some_and(|(p, name)| p == path && !name.starts_with('_'))
                     })
                     .fold(String::new(), |mut text, child| {
                         text.push_str("  ");
@@ -152,24 +153,33 @@ impl Io for Fake {
     fn build(&self) -> Result<pftext::Build, SysError> {
         Ok(pftext::Build::fixture("24H232"))
     }
-    fn enumerate(&mut self, path: &str) -> Result<Option<Vec<String>>, String> {
-        Ok(self.nodes.contains_key(path).then(|| {
+    fn enumerate(&mut self, path: &str, cap: u32) -> Result<Option<Vec<String>>, String> {
+        let result = self.nodes.contains_key(path).then(|| {
             self.nodes
                 .keys()
                 .filter_map(|child| {
                     child
                         .rsplit_once('/')
-                        .filter(|(p, name)| *p == path && (!self.hide_kernel || *name != "_pf"))
+                        .filter(|(p, name)| {
+                            *p == path && (!self.hide_kernel || !name.starts_with('_'))
+                        })
                         .map(|(_, name)| name.into())
                 })
-                .collect()
-        }))
+                .collect::<Vec<String>>()
+        });
+        if result
+            .as_ref()
+            .is_some_and(|names| names.len() > cap as usize)
+        {
+            return Err("kernel census child cap exceeded".into());
+        }
+        Ok(result)
     }
 }
 
 #[test]
 fn all_routes_at_both_depths_keep_missing_and_refusal_evidence() {
-    assert_eq!(routes().len(), 9);
+    assert_eq!(routes().len(), 12);
     for depth in [1, 2] {
         for route in routes() {
             let mut io = Fake::default();
@@ -193,7 +203,7 @@ fn all_routes_at_both_depths_keep_missing_and_refusal_evidence() {
 }
 
 #[test]
-fn accepted_and_partially_failed_loads_expose_absence_and_cleanup_runs() {
+fn accepted_and_partially_failed_loads_are_rejected_and_cleanup_runs() {
     for partial in [false, true] {
         let mut io = Fake {
             accept: true,
@@ -204,15 +214,19 @@ fn accepted_and_partially_failed_loads_expose_absence_and_cleanup_runs() {
         let row = sample(&mut io, "sq80000/a0", 1, &route);
         assert_eq!(
             controls::verdict(std::slice::from_ref(&row)),
-            super::super::Verdict::ContractViolation,
+            super::super::Verdict::Inconclusive,
             "{row}"
         );
         let observation = &row["observations"][0];
-        assert_eq!(observation["production"]["adapter_result"], "Ok(None)");
+        assert_eq!(
+            observation["production"]["adapter_result"],
+            "Err(Failed(\"foreign content in owned anchor\"))"
+        );
         assert_eq!(
             observation["measurement_recursive"]["adapter_result"],
             "Err(Failed(\"foreign content in owned anchor\"))"
         );
+        assert_eq!(row["findings"][0][0], false);
         assert!(
             row["findings"][0][1]
                 .as_str()
@@ -385,6 +399,9 @@ fn failed_cleanup_stops_every_route_and_depth_and_violation_wins() {
     for accept in [false, true] {
         let mut io = Fake {
             accept,
+            // Inject an incomplete kernel observation to retain the verdict
+            // precedence check when either read falsely reports absence.
+            hide_kernel: accept,
             keep: true,
             ..Fake::default()
         };
@@ -410,11 +427,223 @@ fn failed_cleanup_stops_every_route_and_depth_and_violation_wins() {
 }
 
 #[test]
-fn split_depth_cases_fit_existing_observation_and_cleanup_reserves() {
+fn split_depth_cases_fit_expanded_observation_and_cleanup_reserves() {
     assert_eq!(SAMPLE_RESERVE_SECONDS, 15);
     assert_eq!(CLEANUP_SECONDS, 30);
-    let route_count = u64::try_from(routes().len()).unwrap();
-    assert!(route_count * SAMPLE_RESERVE_SECONDS <= OBSERVATION_SECONDS);
-    assert!(2 * route_count * SAMPLE_RESERVE_SECONDS > OBSERVATION_SECONDS);
-    assert_eq!(OBSERVATION_SECONDS + CLEANUP_SECONDS, 180);
+    for (depth, expected, minutes) in [(1, 190, 4), (2, 250, 5)] {
+        let total = routes()
+            .iter()
+            .map(|route| sample_reserve(depth, route))
+            .sum::<u64>();
+        assert_eq!(total, expected);
+        assert!(total <= observation_seconds(depth));
+        assert_eq!(observation_seconds(depth) + CLEANUP_SECONDS, minutes * 60);
+    }
+}
+
+#[test]
+fn new_table_routes_record_every_ancestor_and_both_modes_at_each_depth() {
+    for depth in [1, 2] {
+        for route in routes()
+            .into_iter()
+            .filter(|route| route.name.starts_with("table-add"))
+        {
+            let mut io = Fake {
+                accept: true,
+                ..Fake::default()
+            };
+            let row = sample(&mut io, "sq80000/a0", depth, &route);
+            let target = row["fixture_path"].as_str().unwrap();
+            assert_eq!(
+                target,
+                format!(
+                    "sq80000/a0/{}{}",
+                    if depth == 2 { "x/" } else { "" },
+                    route.child
+                )
+            );
+            assert_eq!(
+                row["attempt"]["command"],
+                json!([
+                    "/sbin/pfctl",
+                    "-a",
+                    target,
+                    "-t",
+                    "q",
+                    "-T",
+                    "add",
+                    "192.0.2.9"
+                ])
+            );
+            let observation = &row["observations"][0];
+            let ancestors = observation["ancestors"].as_array().unwrap();
+            assert_eq!(
+                ancestors.len(),
+                depth + usize::from(route.child.contains('/'))
+            );
+            for ancestor in ancestors {
+                assert_eq!(ancestor["kernel_lists_name"], true, "{row}");
+                assert_eq!(
+                    ancestor["text_lists_name"],
+                    !ancestor["name"].as_str().unwrap().starts_with('_')
+                );
+                assert!(io.journal.contains(ancestor["path"].as_str().unwrap()));
+            }
+            assert!(
+                observation["populated_classes"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("table-addresses"))
+            );
+            for mode in ["production", "measurement_recursive"] {
+                assert_ne!(
+                    observation[mode]["calls"].as_array().unwrap().as_slice(),
+                    [] as [Value; 0]
+                );
+                let mut modified = observation.clone();
+                modified[mode]["adapter_result"] = json!("Ok(None)");
+                let finding = population_finding(
+                    &modified,
+                    target,
+                    &route,
+                    modified["populated_classes"].as_array().unwrap(),
+                );
+                assert!(finding.0);
+                assert!(
+                    finding.1.contains(target)
+                        && finding.1.contains(route.name)
+                        && finding.1.contains(mode)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn all_hidden_table_paths_are_killed_and_verified_in_shared_recovery() {
+    for depth in [1, 2] {
+        for route in routes()
+            .into_iter()
+            .filter(|route| route.name.starts_with("table-add"))
+        {
+            let root = "sq80000/a0";
+            let target = format!(
+                "{root}/{}{}",
+                if depth == 2 { "x/" } else { "" },
+                route.child
+            );
+            for keep in [false, true] {
+                let mut io = Fake {
+                    accept: true,
+                    keep,
+                    ..Fake::default()
+                };
+                io.create(&target);
+                io.nodes
+                    .insert(target.clone(), "table <q> persist { 192.0.2.9 }\n".into());
+                let paths = io
+                    .nodes
+                    .keys()
+                    .filter(|path| path.starts_with(root))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let record = controls::cleanup_recovery(
+                    &mut io,
+                    &pftext::Build::fixture("24H232"),
+                    root,
+                    &paths,
+                    Ok(()),
+                    || Ok(vec![root.into()]),
+                );
+                assert_eq!(record["configuration_absent"], !keep, "{record}");
+                let calls = record["calls"].as_array().unwrap();
+                assert!(calls.iter().any(|call| call["command"]
+                    == json!(["/sbin/pfctl", "-a", target, "-t", "q", "-T", "kill"])));
+                for path in &paths {
+                    assert!(
+                        calls.iter().any(
+                            |call| call["command"] == json!(["/sbin/pfctl", "-a", path, "-sT"])
+                        )
+                    );
+                }
+                assert!(record["paths"].as_array().unwrap().contains(&json!(target)));
+            }
+        }
+    }
+}
+
+#[test]
+fn table_add_hidden_at_both_depths_uses_production_census() {
+    for depth in [1, 2] {
+        let mut io = Fake {
+            accept: true,
+            ..Fake::default()
+        };
+        let route = routes()
+            .into_iter()
+            .find(|route| route.name == "table-add")
+            .unwrap();
+        let row = sample(&mut io, "sq80000/a0", depth, &route);
+        let production = &row["observations"][0]["production"];
+        assert_eq!(
+            production["adapter_result"],
+            "Err(Failed(\"foreign content in owned anchor\"))"
+        );
+        assert_ne!(production["kernel_calls"], json!([]));
+        assert!(
+            production["kernel_calls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|call| call["cap"] == 64)
+        );
+        let measurement = &row["observations"][0]["measurement_recursive"]["kernel_calls"];
+        assert_ne!(measurement, &json!([]));
+        assert!(
+            measurement
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|call| call["cap"] == 256)
+        );
+        assert!(
+            row["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|finding| finding[0] == false)
+        );
+        assert_eq!(io.cleaned, 1);
+    }
+}
+
+#[test]
+fn production_census_enforces_64_children_while_measurement_allows_256() {
+    let root = "sq80000/a0";
+    let mut io = Fake::default();
+    for index in 0..65 {
+        io.create(&format!("{root}/c{index}"));
+    }
+    let production = read(&mut io, root, false);
+    assert_eq!(production["adapter_result"], "Err(Unknown)");
+    assert_eq!(
+        production["kernel_calls"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["cap"],
+        64
+    );
+    let measurement = read(&mut io, root, true);
+    assert_eq!(
+        measurement["adapter_result"],
+        "Err(Failed(\"descendant bound exceeded\"))"
+    );
+    assert!(
+        measurement["kernel_calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|call| call["cap"] == 256)
+    );
 }

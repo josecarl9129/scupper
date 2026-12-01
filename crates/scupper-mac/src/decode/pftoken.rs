@@ -568,11 +568,11 @@ impl Reader {
     ///
     /// # Errors
     /// Busy, deadline expiry, worker failure or the operation's own error.
-    pub fn read(
+    pub fn read<T: Send + 'static>(
         &self,
         budget: std::time::Duration,
-        operation: impl FnOnce() -> Result<Vec<RefLine>, SysError> + Send + 'static,
-    ) -> Result<Vec<RefLine>, SysError> {
+        operation: impl FnOnce() -> Result<T, SysError> + Send + 'static,
+    ) -> Result<T, SysError> {
         use std::sync::{atomic::Ordering, mpsc};
         if budget.is_zero() {
             return Err(SysError::TimedOut);
@@ -619,7 +619,7 @@ mod worker_tests {
             Err(SysError::TimedOut)
         );
         assert_eq!(
-            reader.read(Duration::from_secs(1), || unreachable!()),
+            reader.read::<()>(Duration::from_secs(1), || unreachable!()),
             Err(SysError::Failed("busy"))
         );
         tx.send(()).unwrap();
@@ -630,7 +630,7 @@ mod worker_tests {
             std::thread::yield_now();
         }
         assert_eq!(
-            reader.read(Duration::from_secs(1), || Ok(vec![])),
+            reader.read(Duration::from_secs(1), || Ok(Vec::<RefLine>::new())),
             Ok(vec![])
         );
     }

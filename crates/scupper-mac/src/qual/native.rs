@@ -129,7 +129,7 @@ impl Options {
             || options.after > max_arm_seconds(&options.group)
         {
             return Err(
-                "group must be smoke/base/tool/store/pf/pf-x/pf-x-stale/probe/probe-hijack/contracts; --after must be 1..1800 seconds (contracts: 1..3180)"
+                "group must be smoke/base/tool/store/pf/pf-x/pf-x-stale/probe/probe-hijack/contracts; --after must be 1..1800 seconds (contracts: 1..3360)"
                     .into(),
             );
         }

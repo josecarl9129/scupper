@@ -191,6 +191,11 @@ mod tests {
         assert_eq!(budget_ms, 600_000);
         assert!(budget_ms >= measured_ms * 3 / 2);
         assert!(budget_ms >= estimated_ms * 3 / 2);
+        // Six added hidden samples retain at most 22 fixture paths and six
+        // namespaces. Preserve the cap and headroom with the measured model.
+        let expanded_ms = 129_592 + (208 + 28) * 550;
+        assert_eq!(final_restore_seconds(0, 208 + 28) * 1000, budget_ms);
+        assert!(budget_ms >= expanded_ms * 3 / 2);
         assert_eq!(final_restore_seconds(115, 0), 240);
     }
 

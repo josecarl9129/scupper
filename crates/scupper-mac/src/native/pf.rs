@@ -312,6 +312,28 @@ impl crate::decode::pfanchor::Commands for AnchorSession<'_> {
     fn build(&self) -> Result<crate::decode::pftext::Build, SysError> {
         crate::decode::pftext::Build::system()
     }
+    fn kernel_children(&mut self, path: &str) -> Result<Option<Vec<String>>, SysError> {
+        let result = (|| {
+            if !crate::decode::pfanchor::kernel_census_reviewed(&self.build()?) {
+                return Err(SysError::Unknown);
+            }
+            self.platform.expired(self.deadline)?;
+            let end = Duration::from_secs(self.deadline.0);
+            let path = path.to_owned();
+            let result = self.platform.pf_reader.read(
+                end.saturating_sub(scupper_darwin::monotonic_raw()),
+                move || scupper_darwin::pf_rulesets(&path, 64).map_err(|_| SysError::Unknown),
+            );
+            self.platform.expired(self.deadline)?;
+            result.map_err(|error| match error {
+                SysError::TimedOut => SysError::TimedOut,
+                _ => SysError::Unknown,
+            })
+        })();
+        self.platform
+            .trace_lazy(|| format!("pf_kernel_children:{path}:{result:?}"));
+        result
+    }
     fn emergency_load(&mut self, args: &[&str], input: &[u8]) -> Result<i32, SysError> {
         let command_line: Vec<_> = std::iter::once(crate::engine::PFCTL)
             .chain(args.iter().copied())

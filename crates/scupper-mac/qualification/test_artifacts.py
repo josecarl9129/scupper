@@ -46,7 +46,7 @@ class ArtifactTests(unittest.TestCase):
         manifest = json.loads((REPO / "crates/scupper-mac/qualification/manifest.json").read_text())
         cases = {case["id"]: case for case in manifest["cases"]}
         for case in ["Q-DESC-CLASSES", "Q-DESC-HIDDEN-D1", "Q-DESC-HIDDEN-D2"]:
-            self.assertEqual(cases[case]["budget_minutes"], 3)
+            self.assertEqual(cases[case]["budget_minutes"], {"Q-DESC-CLASSES": 3, "Q-DESC-HIDDEN-D1": 4, "Q-DESC-HIDDEN-D2": 5}[case])
             self.assertEqual(cases[case]["group"], "contracts")
             self.assertEqual(cases[case]["supported_assumptions"], [])
         self.assertEqual(cases["Q-DESC-BOUNDS"]["budget_minutes"], 2)
@@ -62,14 +62,14 @@ class ArtifactTests(unittest.TestCase):
         self.assertIn('("Q-DESC-COUNT", super::desc_controls::count)', worker)
         for depth in [1, 2]:
             self.assertIn(f'("Q-DESC-HIDDEN-D{depth}", super::desc_controls::hidden_d{depth})', worker)
-            self.assertEqual(cases[f"Q-DESC-HIDDEN-D{depth}"]["minimum_iterations"], 9)
+            self.assertEqual(cases[f"Q-DESC-HIDDEN-D{depth}"]["minimum_iterations"], 12)
         native = (REPO / "crates/scupper-mac/src/qual/desc_controls_native.rs").read_text()
         campaign = native.split("fn campaign(", 1)[1].split("pub(super) fn classes(", 1)[0]
         self.assertLess(campaign.index("controls::reserve_bound_sample("), campaign.index("controls::fixture_root("))
         self.assertLess(campaign.index("controls::reserve_bound_sample("), campaign.index("fresh(&session"))
 
     def hidden_rows(self):
-        from desc_artifacts import HIDDEN_ROUTES, PREAMBLE, FOREIGN
+        from desc_artifacts import HIDDEN_ROUTES, HIDDEN_CHILDREN, PREAMBLE, FOREIGN
         import copy
         def call(command, stdout='', rc=0, source=None):
             return dict(command=['/sbin/pfctl', *command], stdout=stdout, stderr=PREAMBLE,
@@ -79,11 +79,12 @@ class ArtifactTests(unittest.TestCase):
             for route, kind in HIDDEN_ROUTES:
                 root = f'sq80000/a{len(rows):x}'
                 parent = root + ('/x' if depth == 2 else '')
-                path = parent + '/_pf'
+                path = parent + '/' + HIDDEN_CHILDREN.get(route, '_pf')
+                parent = path.rsplit('/', 1)[0]
                 direct = [call(['-a', path, flag]) for flag in ['-sr', '-sn', '-sT', '-sA', '-sd']]
                 direct.append(call(['-a', path, '-t', 'q', '-T', 'show']))
                 attempt = (call(['-a', path, '-t', 'q', '-T', 'add', '192.0.2.9'], rc=1)
-                           if route == 'table-add' else
+                           if route.startswith('table-add') else
                            call(['-o', 'none', '-a', parent if route.startswith('inline-') else path, '-f', '-'],
                                 rc=1, source='fixture source'))
                 read = dict(root=root, recursive=False, descendants_reviewed=False, adapter_result='Ok(None)' if depth == 1 else FOREIGN,
@@ -93,9 +94,23 @@ class ArtifactTests(unittest.TestCase):
                                    parent_text=call(['-a', parent, '-sA']), parent_verbose=call(['-a', parent, '-sA', '-v']),
                                    kernel_parent=dict(path=parent, cap=256, result={'Ok': []}),
                                    production=read, measurement_recursive=recursive)
+                ancestors = []
+                ancestor_path = root
+                for name in path[len(root) + 1:].split('/'):
+                    ancestors.append(dict(path=ancestor_path, name=name,
+                                          text=call(['-a', ancestor_path, '-sA']),
+                                          verbose=call(['-a', ancestor_path, '-sA', '-v']),
+                                          kernel=dict(path=ancestor_path, cap=256, result={'Ok': []}),
+                                          kernel_lists_name=False, text_lists_name=False))
+                    ancestor_path += '/' + name
+                observation['ancestors'] = ancestors
+                if '/' in HIDDEN_CHILDREN.get(route, ''):
+                    ancestors[-1]['kernel']['result'] = {'Ok': None}
+                    observation['kernel_parent'] = ancestors[-1]['kernel']
                 rows.append(dict(root=root, fixture_path=path, depth=depth, route=route, **{'class': kind},
-                                 calls=[attempt, *direct], fresh_calls=[], duration_ms=1, findings=[],
-                                 missing=dict(path=path, parent=parent, target_kernel=None, parent_kernel=[], direct=direct),
+                                 calls=[attempt, *direct, *[a[key] for a in ancestors for key in ['text', 'verbose']]], fresh_calls=[], duration_ms=1, findings=[],
+                                 missing=dict(path=path, parent=parent, target_kernel=None,
+                                              parent_kernel=None if '/' in HIDDEN_CHILDREN.get(route, '') else [], direct=direct),
                                  attempt=attempt, observations=[observation], cleanup={'Ok': {'configuration_absent': True}}))
         return rows
 
@@ -119,13 +134,24 @@ class ArtifactTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_hidden_rows(broken, 'assumption_holds')
 
-    def violating_hidden_rows(self, depth=1, mode='production', index=0, kind='filter'):
+    def violating_hidden_rows(self, depth=1, mode='production', index=0, kind='filter', route=None):
         from desc_artifacts import FOREIGN
-        row = self.hidden_rows()[0 if depth == 1 else 9]
+        row = next(row for row in self.hidden_rows() if row['depth'] == depth and (route is None or row['route'] == route))
         row['attempt']['exit_code'] = 0
         observation = row['observations'][0]
         observation['direct'][index]['stdout'] = 'populated content\n'
         observation['populated_classes'] = [kind]
+        if route is not None:
+            for ancestor in observation['ancestors']:
+                ancestor['kernel']['result'] = {'Ok': [ancestor['name']]}
+                ancestor['kernel_lists_name'] = True
+                visible = not ancestor['name'].startswith('_')
+                ancestor['text_lists_name'] = visible
+                for field in ['text', 'verbose']:
+                    ancestor[field]['stdout'] = f"  {ancestor['path']}/{ancestor['name']}\n" if visible else ''
+            observation['parent_text'] = observation['ancestors'][-1]['text']
+            observation['parent_verbose'] = observation['ancestors'][-1]['verbose']
+            observation['kernel_parent'] = observation['ancestors'][-1]['kernel']
         for read_mode in ['production', 'measurement_recursive']:
             observation[read_mode]['adapter_result'] = 'Ok(None)' if read_mode == mode else FOREIGN
         row['findings'] = [[True, f"{row['fixture_path']}: class={row['class']}; route={row['route']}; absent_modes={mode}"]]
@@ -175,6 +201,35 @@ class ArtifactTests(unittest.TestCase):
             validate_hidden_rows(rows, 'contract_violation')
             with self.assertRaises(ValueError):
                 validate_hidden_rows(rows, 'inconclusive')
+
+    def test_new_hidden_routes_require_ancestor_evidence_and_strong_verdicts(self):
+        from desc_artifacts import HIDDEN_CHILDREN, validate_hidden_rows
+        import copy
+        for depth in [1, 2]:
+            for route, child in HIDDEN_CHILDREN.items():
+                for mode in ['production', 'measurement_recursive']:
+                    rows = self.violating_hidden_rows(depth, mode, index=5, kind='table-addresses', route=route)
+                    self.assertTrue(rows[0]['fixture_path'].endswith('/' + child))
+                    validate_hidden_rows(rows, 'contract_violation', depth=depth)
+                    case = f'Q-DESC-HIDDEN-D{depth}'
+                    self.write_json(f'desc-hidden-d{depth}.json', rows)
+                    self.write_json(f'{case}.json', dict(self.result, case=case, verdict='contract_violation'))
+                    self.write_json('Q-SMOKE.json', self.result)
+                    self.write_json('verdicts.json', [self.result])
+                    checked = self.check()
+                    self.assertEqual(checked.returncode, 0, checked.stderr)
+                    for weaker in ['inconclusive', 'assumption_holds']:
+                        self.write_json(f'{case}.json', dict(self.result, case=case, verdict=weaker))
+                        self.assertNotEqual(self.check().returncode, 0)
+                    (self.root / f'{case}.json').unlink()
+                    for mutate in [lambda r: r[0]['observations'][0]['ancestors'].pop(),
+                                   lambda r: r[0]['observations'][0]['ancestors'][0].update(path='other'),
+                                   lambda r: r[0]['observations'][0]['ancestors'][0].update(kernel_lists_name=False),
+                                   lambda r: r[0]['observations'][0]['ancestors'][0].update(text_lists_name=None)]:
+                        broken = copy.deepcopy(rows)
+                        mutate(broken)
+                        with self.assertRaises(ValueError):
+                            validate_hidden_rows(broken, 'contract_violation', depth=depth)
 
     def test_hidden_true_finding_cannot_be_downgraded_even_without_observations(self):
         from desc_artifacts import validate_hidden_rows

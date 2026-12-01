@@ -296,7 +296,7 @@ mod tests {
             overrides,
             [
                 r#"if [ "${{ matrix.group }}" = pf ]; then after=1800; fi"#,
-                r#"if [ "${{ matrix.group }}" = contracts ]; then after=3180; fi"#
+                r#"if [ "${{ matrix.group }}" = contracts ]; then after=3360; fi"#
             ]
         );
         assert_eq!(deadlines[0], 18 * 60);

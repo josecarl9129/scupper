@@ -58,7 +58,7 @@ impl Fake {
                 .keys()
                 .filter(|name| {
                     name.rsplit_once('/')
-                        .is_some_and(|(parent, _)| parent == path)
+                        .is_some_and(|(parent, name)| parent == path && !name.starts_with('_'))
                 })
                 .fold(String::new(), |mut text, name| {
                     text.push_str("  ");
@@ -84,6 +84,21 @@ impl Commands for Fake {
     }
     fn descendants_reviewed(&self) -> Result<bool, SysError> {
         Ok(true)
+    }
+    fn kernel_children(&mut self, path: &str) -> Result<Option<Vec<String>>, SysError> {
+        if self.broken {
+            return Err(SysError::Unknown);
+        }
+        let children = self
+            .nodes
+            .keys()
+            .filter_map(|name| {
+                name.rsplit_once('/')
+                    .filter(|(parent, _)| *parent == path)
+                    .map(|(_, child)| child.to_owned())
+            })
+            .collect::<Vec<_>>();
+        Ok((self.nodes.contains_key(path) || !children.is_empty()).then_some(children))
     }
     fn call(&mut self, op: Operation, args: &[&str], _: &[u8]) -> Result<Text, SysError> {
         if self.broken {
@@ -228,6 +243,9 @@ impl Commands for &mut Fake {
     }
     fn descendants_reviewed(&self) -> Result<bool, SysError> {
         (**self).descendants_reviewed()
+    }
+    fn kernel_children(&mut self, path: &str) -> Result<Option<Vec<String>>, SysError> {
+        (**self).kernel_children(path)
     }
     fn call(&mut self, op: Operation, args: &[&str], input: &[u8]) -> Result<Text, SysError> {
         (**self).call(op, args, input)
@@ -521,8 +539,8 @@ fn cleanup_uses_reviewed_underscore_bytes_and_retained_empty_listings() {
             "assertion failed: parent flush left anonymous rule"
         );
         assert_eq!(
-            io.stdout(&format!("{root}/n"), "-sA"),
-            format!("  {child}\n"),
+            io.kernel_children(&format!("{root}/n")),
+            Ok(Some(vec!["_1".into()])),
             "assertion failed: retained Darwin listing was removed in fake"
         );
         let mut rows = ["-sr", "-sn", "-sT", "-sA", "-sd"].map(|flag| {

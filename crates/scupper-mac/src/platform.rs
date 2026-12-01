@@ -602,25 +602,27 @@ pub trait Platform {
     /// qualification anchor may spawn; that best-effort load still returns Unknown.
     /// Every other payload returns the distinct unsupported-build error before spawn.
     fn load_anchor(&mut self, text: &AnchorText, deadline: Deadline) -> Result<(), SysError>;
-    /// Read-only bounded independent anchor read. `None` proves absence of active
-    /// configuration in the owned anchor: either not listed (complete parent
-    /// inventory lacking it, agreeing with the pinned missing-anchor `-sr` result;
-    /// missing parent via the root list), or listed with complete, parsed, empty
-    /// `-sr` (filter and scrub), `-sn` (nat/rdr/binat), `-sT` and `-sd`, plus a
-    /// complete `-sA` inventory whose listed descendants qualify as below.
-    /// Listed descendants are foreign content unless the build's separate
-    /// descendant coverage flag is reviewed (false for 24H232 and 25G332).
-    /// With that flag, each exact descendant path must have complete, empty
-    /// `-sr`, `-sn`, `-sd`, `-sT` and recursively checked `-sA` classes, also
-    /// when returning `Some(own_policy)`. Every discovered path must stay strictly
-    /// below the owned path plus `/`; depth is at most 8 below the owned anchor,
-    /// with at most 64 anchors total including the owned anchor. Exceeded bounds,
-    /// incomplete reads, unexpected text and nonempty descendant classes are Err.
-    /// Existing per-call time/output bounds and the shared caller deadline apply.
-    /// This does not prove namespace reclamation or absence of runtime state
-    /// (states, src nodes). `Some("")` never occurs; nonempty classes other than
-    /// supported owned filter text return Err (foreign content). Error/timeout
-    /// proves neither contents nor absence.
+    /// Read-only bounded independent anchor read. `None` means no committed
+    /// (active) configuration in any ruleset class (filter/scrub, nat/rdr/binat,
+    /// tables, dummynet) at or under the owned path, assuming no other writer
+    /// changes that subtree during the read. Empty retained anchors count as absent.
+    /// Uncommitted transaction rulesets, inactive tables, runtime states and
+    /// source-tracking nodes are outside this contract.
+    /// Complete CLI inventories must equal the kernel children with underscore
+    /// names removed; presence is decided from the kernel list. A missing parent
+    /// must agree in both inventories and with the root CLI list. An absent owned
+    /// path must also agree with the pinned missing-anchor filter result.
+    /// Every kernel child is foreign content unless the separate descendant
+    /// review flag is true (false for 24H232 and 25G332). With that flag, every
+    /// exact descendant, including underscore names, needs complete empty `-sr`,
+    /// `-sn`, `-sd`, `-sT` and agreeing `-sA` reads. Paths stay below the owned
+    /// path plus `/`, with depth at most 8 and at most 64 anchors including the
+    /// owned anchor. Kernel censuses are repeated after class reads; they mitigate
+    /// concurrent change without providing a snapshot. Bounds, incomplete reads,
+    /// disagreement and nonempty descendant classes are errors. Existing per-call
+    /// time/output bounds and the shared caller deadline apply. `Some(own_policy)`
+    /// requires the same checks; `Some("")` never occurs. Error/timeout proves
+    /// neither contents nor absence. Namespace reclamation is not established.
     fn read_anchor(&mut self, deadline: Deadline) -> Result<Option<String>, SysError>;
     /// **Mutating tool**: flush all states, success complete/reaped. Error/timeout
     /// may have flushed some/all states; Unknown may leave the fence open.

@@ -1636,28 +1636,15 @@ pub const DIOCGETRULESETS: u32 = crate::pf_rulesets::GET_RULESETS;
 #[cfg(feature = "qualification")]
 pub const DIOCGETRULESET: u32 = crate::pf_rulesets::GET_RULESET;
 
-/// Bounded read-only kernel child enumeration, for qualification measurements.
-/// No production adapter decision uses this observation. Counts are rechecked
-/// after enumeration; count changes, duplicate or malformed names are incomplete.
-/// None means only the initial count ioctl reported EINVAL for a missing parent.
-/// EINVAL (Darwin missing-anchor errno) is accepted only on the first count call;
-/// every later error and every other first-call errno remains incomplete.
-///
-/// # Errors
-/// Open/ioctl errno, invalid path/name, changed census, or more than 64 children.
-#[cfg(feature = "qualification")]
-pub fn qual_pf_rulesets(path: &str) -> Result<Option<Vec<String>>, Errno> {
-    qual_pf_rulesets_with_cap(path, 64)
-}
-
-/// Qualification-only census with an explicit per-parent child cap.
-/// The same validation and count recheck as [`qual_pf_rulesets`] apply.
-/// Recovery callers must also bound the total number of traversed paths.
+/// Bounded read-only kernel child enumeration using the reviewed layout pin.
+/// Counts are rechecked after enumeration; count changes, duplicate or malformed
+/// names are incomplete. None means only the initial count ioctl reported EINVAL
+/// for a missing parent. Every later error and every other first-call errno fails.
+/// Callers must gate production use on a reviewed OS build and bound traversal.
 ///
 /// # Errors
 /// Open/ioctl errno, invalid path/name, changed census, or children above the cap.
-#[cfg(feature = "qualification")]
-pub fn qual_pf_rulesets_with_cap(path: &str, child_cap: u32) -> Result<Option<Vec<String>>, Errno> {
+pub fn pf_rulesets(path: &str, child_cap: u32) -> Result<Option<Vec<String>>, Errno> {
     use crate::pf_rulesets::{CensusError, enumerate};
     use std::os::fd::AsFd;
     let fd = pf_open()?;
@@ -1671,7 +1658,24 @@ pub fn qual_pf_rulesets_with_cap(path: &str, child_cap: u32) -> Result<Option<Ve
         CensusError::Changed => Errno::AGAIN,
     })
 }
+
+/// Qualification census with the default 64-child cap.
+///
+/// # Errors
+/// The same errors as [`pf_rulesets`].
 #[cfg(feature = "qualification")]
+pub fn qual_pf_rulesets(path: &str) -> Result<Option<Vec<String>>, Errno> {
+    pf_rulesets(path, 64)
+}
+
+/// Qualification census with an explicit per-parent child cap.
+///
+/// # Errors
+/// The same errors as [`pf_rulesets`].
+#[cfg(feature = "qualification")]
+pub fn qual_pf_rulesets_with_cap(path: &str, child_cap: u32) -> Result<Option<Vec<String>>, Errno> {
+    pf_rulesets(path, child_cap)
+}
 fn ruleset_ioctl(
     fd: BorrowedFd<'_>,
     command: u32,
@@ -1680,7 +1684,8 @@ fn ruleset_ioctl(
     // SAFETY: fd remains borrowed and live for the synchronous ioctl. The
     // initialized request matches the 1092-byte XNU-published layout pin, with
     // bounded NUL-terminated input and writable inline output arrays. Only the
-    // two read-only commands above reach here. Output is read only on success.
+    // two read-only commands from enumerate reach here. Output is read only on
+    // success; the request and descriptor remain owned by the worker on timeout.
     let rc = unsafe {
         libc::ioctl(
             fd.as_raw_fd(),

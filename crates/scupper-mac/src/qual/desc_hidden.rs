@@ -1,7 +1,5 @@
 //! Reserved-child measurements. These observations never grant a review flag.
-use super::{
-    Evidence, Verdict, contract_check::with_cleanup, desc_controls as controls, desc_inventory,
-};
+use super::{Evidence, Verdict, contract_check::with_cleanup, desc_controls as controls};
 use crate::{
     decode::{
         pfanchor::{self, Commands},
@@ -12,13 +10,15 @@ use crate::{
 use serde_json::{Value, json};
 use std::time::Duration;
 
-pub(super) const OBSERVATION_SECONDS: u64 = 150;
+pub(super) fn observation_seconds(depth: usize) -> u64 {
+    if depth == 1 { 210 } else { 270 }
+}
 pub(super) const CLEANUP_SECONDS: u64 = 30;
 pub(super) const SAMPLE_RESERVE_SECONDS: u64 = 15;
 
 pub(super) trait Io: controls::Io {
     fn build(&self) -> Result<pftext::Build, SysError>;
-    fn enumerate(&mut self, path: &str) -> Result<Option<Vec<String>>, String>;
+    fn enumerate(&mut self, path: &str, cap: u32) -> Result<Option<Vec<String>>, String>;
 }
 
 pub(super) struct Route {
@@ -26,6 +26,7 @@ pub(super) struct Route {
     pub class: &'static str,
     pub inline: bool,
     pub source: Option<String>,
+    pub child: &'static str,
 }
 pub(super) fn routes() -> Vec<Route> {
     let mut routes = Vec::new();
@@ -46,6 +47,7 @@ pub(super) fn routes() -> Vec<Route> {
             class,
             inline: false,
             source: Some(source.into()),
+            child: "_pf",
         });
         if class != "dummynet" {
             routes.push(Route {
@@ -53,6 +55,7 @@ pub(super) fn routes() -> Vec<Route> {
                 class,
                 inline: true,
                 source: Some(format!("anchor \"_pf\" {{\n{source}}}\n")),
+                child: "_pf",
             });
         }
         if class == "nat" {
@@ -61,16 +64,31 @@ pub(super) fn routes() -> Vec<Route> {
                 class,
                 inline: true,
                 source: Some(format!("nat-anchor \"_pf\" {{\n{source}}}\n")),
+                child: "_pf",
             });
         }
     }
-    routes.push(Route {
-        name: "table-add",
-        class: "table",
-        inline: false,
-        source: None,
-    });
+    for (name, child) in [
+        ("table-add", "_pf"),
+        ("table-add-x", "_x"),
+        ("table-add-nested", "_pf/_pf"),
+        ("table-add-visible", "_pf/c"),
+    ] {
+        routes.push(Route {
+            name,
+            class: "table",
+            inline: false,
+            source: None,
+            child,
+        });
+    }
     routes
+}
+
+/// Retain the original slot and allow five seconds per additional ancestor
+/// for two text inventories, a kernel census and durable evidence writes.
+pub(super) fn sample_reserve(depth: usize, route: &Route) -> u64 {
+    SAMPLE_RESERVE_SECONDS + 5 * (depth as u64 - 1 + u64::from(route.child.contains('/')))
 }
 
 pub(super) fn captured(call: &Evidence) -> bool {
@@ -189,6 +207,13 @@ impl<I: Io> Commands for Reader<'_, I> {
     fn descendants_reviewed(&self) -> Result<bool, SysError> {
         Ok(self.recursive || pfanchor::descendants_reviewed(&self.build()?))
     }
+    fn kernel_children(&mut self, path: &str) -> Result<Option<Vec<String>>, SysError> {
+        let cap = if self.recursive { 256 } else { 64 };
+        let kernel = self.io.enumerate(path, cap);
+        self.kernels
+            .push(json!({"path":path,"cap":cap,"result":kernel}));
+        kernel.map_err(|_| SysError::Unknown)
+    }
     fn call(
         &mut self,
         op: pfanchor::Operation,
@@ -207,13 +232,6 @@ impl<I: Io> Commands for Reader<'_, I> {
             call.stdout.as_bytes(),
             call.stderr.as_bytes(),
         )?;
-        if self.recursive && op == pfanchor::Operation::Inventory {
-            let parent = if args.len() == 3 { args[1] } else { "" };
-            let kernel = self.io.enumerate(parent);
-            self.kernels
-                .push(json!({"path":parent,"cap":256,"result":kernel}));
-            return desc_inventory::merge(text, kernel.map_err(|_| SysError::Unknown)?, parent);
-        }
         Ok(text)
     }
 }
@@ -241,17 +259,38 @@ fn observe(
     calls: &mut Vec<Evidence>,
     phase: &str,
 ) -> Result<Value, String> {
-    let parent = target.rsplit_once('/').ok_or("hidden parent missing")?.0;
-    let parent_text = raw(io, calls, &["-a", parent, "-sA"], None)?;
-    let parent_verbose = raw(io, calls, &["-a", parent, "-sA", "-v"], None)?;
-    let kernel = io.enumerate(parent);
+    let mut ancestors = Vec::new();
+    let mut path = root.to_owned();
+    let relative = target
+        .strip_prefix(&format!("{root}/"))
+        .ok_or("hidden root missing")?;
+    for name in relative.split('/') {
+        let text = raw(io, calls, &["-a", &path, "-sA"], None)?;
+        let verbose = raw(io, calls, &["-a", &path, "-sA", "-v"], None)?;
+        let kernel = io.enumerate(&path, 256);
+        let kernel_lists_name = kernel.as_ref().ok().map(|names| {
+            names
+                .as_ref()
+                .is_some_and(|names| names.iter().any(|child| child == name))
+        });
+        let text_lists_name = super::desc_inventory::text_names(&path, &text)
+            .ok()
+            .map(|names| names.is_some_and(|names| names.contains(name)));
+        ancestors.push(
+            json!({"path":path,"name":name,"text":text,"verbose":verbose,
+            "kernel":{"path":path,"cap":256,"result":kernel},
+            "kernel_lists_name":kernel_lists_name,"text_lists_name":text_lists_name}),
+        );
+        path = format!("{path}/{name}");
+    }
+    let parent = ancestors.last().ok_or("hidden parent missing")?;
     let rows = direct(io, calls, target)?;
     let classes = populated(&rows);
     let production = read(io, root, false);
     let recursive = read(io, root, true);
     Ok(
-        json!({"phase":phase,"parent_text":parent_text,"parent_verbose":parent_verbose,
-        "kernel_parent":{"path":parent,"cap":256,"result":kernel},"direct":rows,
+        json!({"phase":phase,"parent_text":parent["text"],"parent_verbose":parent["verbose"],
+        "kernel_parent":parent["kernel"],"ancestors":ancestors,"direct":rows,
         "populated_classes":classes,"production":production,"measurement_recursive":recursive}),
     )
 }
@@ -316,8 +355,17 @@ pub(super) fn sample(io: &mut impl Io, root: &str, depth: usize, route: &Route) 
     } else {
         format!("{root}/x")
     };
-    let target = format!("{parent}/_pf");
+    let target = format!("{parent}/{}", route.child);
+    let reserve = sample_reserve(depth, route);
     let mut paths = vec![root.to_owned(), parent.clone(), target.clone()];
+    let mut ancestor = target.as_str();
+    while let Some((parent, _)) = ancestor.rsplit_once('/') {
+        if parent.len() < root.len() {
+            break;
+        }
+        paths.push(parent.to_owned());
+        ancestor = parent;
+    }
     if depth == 2 {
         paths.push(format!("{parent}/empty"));
     }
@@ -331,7 +379,7 @@ pub(super) fn sample(io: &mut impl Io, root: &str, depth: usize, route: &Route) 
     let (result, cleanup) = with_cleanup(
         io,
         |io| -> Result<(), String> {
-            if io.remaining() < Duration::from_secs(SAMPLE_RESERVE_SECONDS) {
+            if io.remaining() < Duration::from_secs(reserve) {
                 return Err("hidden observation reserve reached".into());
             }
             for path in &paths {
@@ -344,13 +392,14 @@ pub(super) fn sample(io: &mut impl Io, root: &str, depth: usize, route: &Route) 
             };
             load(io, &mut calls, &empty, "pass quick on lo0 all no state\n")?;
             flush(io, &mut calls, &empty, "rules")?;
-            let parent_kernel = io.enumerate(&parent)?;
-            let target_kernel = io.enumerate(&target)?;
-            if parent_kernel.is_none() || target_kernel.is_some() {
+            let target_parent = target.rsplit_once('/').ok_or("hidden parent missing")?.0;
+            let parent_kernel = io.enumerate(target_parent, 256)?;
+            let target_kernel = io.enumerate(&target, 256)?;
+            if (target_parent == parent && parent_kernel.is_none()) || target_kernel.is_some() {
                 return Err("missing hidden baseline not established".into());
             }
             let rows = direct(io, &mut calls, &target)?;
-            missing = json!({"path":target,"parent":parent,"parent_kernel":parent_kernel,"target_kernel":target_kernel,"direct":rows});
+            missing = json!({"path":target,"parent":target_parent,"parent_kernel":parent_kernel,"target_kernel":target_kernel,"direct":rows});
             let load_path = if route.inline { &parent } else { &target };
             let call = if let Some(source) = &route.source {
                 modify(
@@ -424,7 +473,11 @@ pub(super) fn sample(io: &mut impl Io, root: &str, depth: usize, route: &Route) 
                 findings.push((false, format!("hidden population not resolved: {error}")));
             }
         }
-        if row["kernel_parent"]["result"].get("Err").is_some() {
+        if row["ancestors"].as_array().is_some_and(|ancestors| {
+            ancestors
+                .iter()
+                .any(|ancestor| ancestor["kernel"]["result"].get("Err").is_some())
+        }) {
             findings.push((false, "hidden parent kernel enumeration incomplete".into()));
         }
     }
@@ -451,8 +504,14 @@ pub(super) fn sample(io: &mut impl Io, root: &str, depth: usize, route: &Route) 
         ));
     }
     if observations.iter().any(|row| {
-        ["parent_text", "parent_verbose"].iter().any(|key| {
-            serde_json::from_value::<Evidence>(row[key].clone()).is_ok_and(|call| !call.complete())
+        row["ancestors"].as_array().is_some_and(|ancestors| {
+            ancestors.iter().any(|ancestor| {
+                ancestor["text_lists_name"].is_null()
+                    || ["text", "verbose"].iter().any(|key| {
+                        serde_json::from_value::<Evidence>(ancestor[key].clone())
+                            .is_ok_and(|call| !call.complete())
+                    })
+            })
         })
     }) {
         findings.push((false, "hidden parent inventory incomplete".into()));

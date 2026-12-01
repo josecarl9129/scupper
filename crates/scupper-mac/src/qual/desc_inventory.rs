@@ -1,9 +1,8 @@
 //! Qualification-only inventories, traversal and findings; never a native review flag.
-use crate::{
-    decode::pfanchor::{self, Text},
-    platform::SysError,
-};
-use std::{collections::BTreeSet, fmt::Write as _};
+use crate::decode::pfanchor;
+use crate::{decode::pfanchor::Text, platform::SysError};
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
 
 /// A kernel-only child must be traversed before the harness can journal absence.
 /// Missing-parent evidence must agree; a failed ioctl never reaches this seam.
@@ -41,6 +40,35 @@ pub(super) fn merge(
         _ => Err(SysError::Unknown),
     }
 }
+/// Shared cleanup/Q-RESTORE enumeration, including kernel-only hidden subtrees.
+/// The caller confines the disposable root; each merged child is grammar checked.
+pub(super) fn cleanup_paths(
+    root: &str,
+    mut kernel: impl FnMut(&str) -> Result<Option<Vec<String>>, SysError>,
+    mut listing: impl FnMut(&str) -> Result<Text, SysError>,
+) -> Result<Vec<String>, SysError> {
+    let mut paths = Vec::new();
+    let mut pending = vec![(root.to_owned(), 0)];
+    let mut count = 1;
+    while let Some((path, depth)) = pending.pop() {
+        let Some(children) = kernel(&path)? else {
+            continue;
+        };
+        let Text::Present(text) = merge(listing(&path)?, Some(children), &path)? else {
+            return Err(SysError::Unknown);
+        };
+        for child in pfanchor::inventory_at(&text, &path)? {
+            count += 1;
+            if depth >= 8 || count > 64 {
+                return Err(SysError::Failed("measurement subtree bound exceeded"));
+            }
+            pending.push((format!("{path}/{child}"), depth + 1));
+        }
+        paths.push(path);
+    }
+    Ok(paths)
+}
+
 /// A missing text parent is the exact rc-0 EINVAL diagnostic, not any failed
 /// inventory command or an arbitrary stderr line accompanying empty stdout.
 pub(super) fn text_names(
@@ -332,6 +360,35 @@ mod tests {
             assert!(!target_path(path));
         }
     }
+    #[test]
+    fn cleanup_and_restore_targets_include_nested_kernel_only_children() {
+        let root = ROOT;
+        let hidden = format!("{root}/_hidden");
+        let nested = format!("{hidden}/_nested");
+        let mut listed = Vec::new();
+        let paths = cleanup_paths(
+            root,
+            |path| {
+                Ok(Some(if path == root {
+                    vec!["_hidden".into()]
+                } else if path == hidden {
+                    vec!["_nested".into()]
+                } else if path == nested {
+                    vec![]
+                } else {
+                    panic!("unmodelled cleanup path: {path}")
+                }))
+            },
+            |path| {
+                listed.push(path.to_owned());
+                Ok(Text::Present(String::new()))
+            },
+        )
+        .unwrap();
+        assert_eq!(paths, vec![root.to_owned(), hidden, nested]);
+        assert_eq!(listed, paths);
+    }
+
     #[test]
     fn kernel_only_children_are_traversed_and_missing_parent_must_agree() {
         let parent = "scupper-qual/children/fresh";

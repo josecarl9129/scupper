@@ -223,6 +223,19 @@ mod tests {
     }
 
     #[test]
+    fn kernel_census_trace_is_not_an_anchor_command_failure() {
+        let mut trace = vec!["pf_kernel_children:scupper-qual/scupper:Err(Unknown)".into()];
+        assert_eq!(super::first_anchor_failure_complete(&trace), None);
+        assert!(!trace.iter().any(|row| row.starts_with("failed:")
+            || (row.starts_with("anchor:") && row.contains(":Err("))));
+        trace.extend([
+            "anchor_evidence:Filter:complete:true".into(),
+            "anchor:Filter:Err(Unknown)".into(),
+        ]);
+        assert_eq!(super::first_anchor_failure_complete(&trace), Some(true));
+    }
+
+    #[test]
     fn reviewed_failures_keep_complete_mismatches_distinct_from_incomplete_reads() {
         for complete in [false, true] {
             let mut trace = vec![

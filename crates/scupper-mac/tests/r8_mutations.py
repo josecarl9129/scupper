@@ -10,6 +10,14 @@ ROOT = Path(__file__).resolve().parents[3]
 ANCHOR = ROOT / "crates/scupper-mac/src/decode/pfanchor.rs"
 CONTROLS = ROOT / "crates/scupper-mac/src/qual/desc_controls.rs"
 R8_MUTANTS = [
+    ("skip-first-absent-owned-census", ANCHOR,
+     '(false, Text::Missing, None) => {',
+     '(false, Text::Missing, _) => {',
+     "decode::pfanchor::tests::absent_owned_path_rejects_kernel_presence_on_either_take"),
+    ("skip-second-absent-owned-census", ANCHOR,
+     'if census(io, path.as_str())?.is_some() {\n                return Err(SysError::Unknown);\n            }',
+     '',
+     "decode::pfanchor::tests::absent_owned_path_rejects_kernel_presence_on_either_take"),
     ("skip-descendant-tables", ANCHOR,
      'for flag in ["-sn", "-sT", "-sA", "-sd"] {',
      'for flag in ["-sn", "-sA", "-sd"] {',

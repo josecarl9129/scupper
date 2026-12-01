@@ -4,7 +4,7 @@
 #[cfg(any(target_os = "macos", test))]
 mod rules;
 
-#[cfg(all(feature = "qualification", any(target_os = "macos", test)))]
+#[cfg(any(target_os = "macos", test))]
 mod pf_rulesets;
 
 #[cfg(target_os = "macos")]
@@ -18,7 +18,7 @@ pub use sys::{
     Launch, MAXCOMLEN, NOW_CLOCK_ID, P_TRANSLATED, PF_TOKEN_FIELDS, PF_TOKEN_SIZE,
     PF_TOKENS_FIELDS, PF_TOKENS_SIZE, ProcError, SPAWN_ENV, SignalOutcome, Spawned,
     UPTIME_CLOCK_ID, Wait, check_sigchld, full_sync, high_fd, interface_index, kill_checked,
-    monotonic_raw, nonblocking_pipe, pf_open, pf_starters, poll_pipes, preallocate,
+    monotonic_raw, nonblocking_pipe, pf_open, pf_rulesets, pf_starters, poll_pipes, preallocate,
     proc_identifier, proc_pidpath, proc_uid, spawn, spawn_launch, sysctl_kern_proc_all,
     sysctl_kern_proc_pid, sysctl_string, uptime_raw,
 };

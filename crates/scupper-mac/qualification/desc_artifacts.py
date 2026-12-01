@@ -125,7 +125,10 @@ HIDDEN_ROUTES = [
     ('direct-load', 'table'), ('inline-anchor', 'table'),
     ('direct-load', 'nat'), ('inline-anchor', 'nat'),
     ('inline-nat-anchor', 'nat'), ('direct-load', 'dummynet'), ('table-add', 'table'),
+    ('table-add-x', 'table'), ('table-add-nested', 'table'), ('table-add-visible', 'table'),
 ]
+HIDDEN_CHILDREN = {'table-add-x': '_x', 'table-add-nested': '_pf/_pf',
+                   'table-add-visible': '_pf/c'}
 PREAMBLE = 'No ALTQ support in kernel\nALTQ related functions disabled\n'
 
 
@@ -156,6 +159,27 @@ def hidden_population(rows):
             if call_complete(rows[index]) and rows[index]['stderr'] == PREAMBLE and rows[index]['stdout'].strip()]
 
 
+def hidden_text_membership(parent, name, call):
+    if not call_complete(call) or not call['stderr'].startswith(PREAMBLE):
+        return None
+    diagnostic = call['stderr'][len(PREAMBLE):]
+    if diagnostic == f"Anchor '{parent}' not found.\n" and not call['stdout']:
+        return False
+    if diagnostic:
+        return None
+    names = []
+    for line in call['stdout'].splitlines():
+        if not line.startswith('  '):
+            return None
+        path = line[2:]
+        parts = path.split('/')
+        if (len(parts) > 10 or any(part in ['', '.', '..'] or not re.fullmatch(r'[A-Za-z0-9_.-]+', part) for part in parts)
+            or path in names or not path.startswith(parent + '/') or '/' in path[len(parent) + 1:]):
+            return None
+        names.append(path)
+    return f'{parent}/{name}' in names
+
+
 def validate_hidden_rows(rows, verdict, depth=None):
     holds = verdict == 'assumption_holds'
     if not isinstance(rows, list) or (not rows and verdict != 'inconclusive'):
@@ -174,7 +198,7 @@ def validate_hidden_rows(rows, verdict, depth=None):
         root = row.get('root', '')
         if not re.fullmatch(r'sq8[a-z0-9]{4}/a[0-9a-f]+', root):
             raise ValueError('invalid hidden fixture root')
-        path = root + ('/x' if row['depth'] == 2 else '') + '/_pf'
+        path = root + ('/x' if row['depth'] == 2 else '') + '/' + HIDDEN_CHILDREN.get(row['route'], '_pf')
         if row.get('fixture_path', path) != path:
             raise ValueError('invalid hidden fixture path')
         for call in row.get('fresh_calls', []) + row.get('calls', []):
@@ -186,11 +210,11 @@ def validate_hidden_rows(rows, verdict, depth=None):
         parent = path.rsplit('/', 1)[0]
         inline = row['route'].startswith('inline-')
         command = (['/sbin/pfctl', '-a', path, '-t', 'q', '-T', 'add', '192.0.2.9']
-                   if row['route'] == 'table-add' else
+                   if row['route'].startswith('table-add') else
                    ['/sbin/pfctl', '-o', 'none', '-a', parent if inline else path, '-f', '-'])
         if attempt['command'] != command or attempt not in row['calls']:
             raise ValueError('hidden attempt route or raw capture mismatch')
-        if row['route'] != 'table-add' and not isinstance(attempt['stdin'], str):
+        if not row['route'].startswith('table-add') and not isinstance(attempt['stdin'], str):
             raise ValueError('hidden load source missing')
         if holds and attempt['exit_code'] == 0:
             raise ValueError('hidden route was not refused')
@@ -198,7 +222,8 @@ def validate_hidden_rows(rows, verdict, depth=None):
         if holds or missing:
             if (missing.get('path') != path or missing.get('parent') != parent
                 or missing.get('target_kernel', 'missing') is not None
-                or not isinstance(missing.get('parent_kernel'), list)):
+                or not (isinstance(missing.get('parent_kernel'), list)
+                        or ('/' in HIDDEN_CHILDREN.get(row['route'], '') and missing.get('parent_kernel', 'missing') is None))):
                 raise ValueError('missing hidden baseline not established')
             hidden_direct(missing.get('direct'), path, holds)
         observations = row.get('observations', [])
@@ -218,8 +243,39 @@ def validate_hidden_rows(rows, verdict, depth=None):
                 if holds and not call_complete(call):
                     raise ValueError('hidden parent inventory incomplete')
             kernel = observation.get('kernel_parent', {})
-            if kernel.get('path') != parent or kernel.get('cap') != 256 or (holds and not isinstance(kernel.get('result', {}).get('Ok'), list)):
+            if kernel.get('path') != parent or kernel.get('cap') != 256 or (holds and 'Ok' not in kernel.get('result', {})):
                 raise ValueError('hidden parent kernel census incomplete')
+            ancestors = observation.get('ancestors', [])
+            relative = path[len(root) + 1:].split('/')
+            ancestor_path = root
+            if len(ancestors) != len(relative):
+                raise ValueError('hidden ancestor inventories incomplete')
+            for ancestor, name in zip(ancestors, relative):
+                if ancestor.get('path') != ancestor_path or ancestor.get('name') != name:
+                    raise ValueError('hidden ancestor path mismatch')
+                for field, suffix in [('text', []), ('verbose', ['-v'])]:
+                    call = ancestor.get(field)
+                    hidden_raw(call, holds)
+                    if call['command'] != ['/sbin/pfctl', '-a', ancestor_path, '-sA'] + suffix or call not in row['calls']:
+                        raise ValueError('hidden ancestor raw inventory mismatch')
+                    if holds and not call_complete(call):
+                        raise ValueError('hidden ancestor text inventory incomplete')
+                kernel = ancestor.get('kernel', {})
+                result = kernel.get('result', {})
+                if kernel.get('path') != ancestor_path or kernel.get('cap') != 256 or (holds and 'Ok' not in result):
+                    raise ValueError('hidden ancestor kernel census incomplete')
+                names = result.get('Ok')
+                kernel_listed = name in (names or []) if 'Ok' in result else None
+                text_listed = hidden_text_membership(ancestor_path, name, ancestor['text'])
+                if holds and text_listed is None:
+                    raise ValueError('hidden ancestor text inventory incomplete')
+                if ancestor.get('kernel_lists_name', 'missing') != kernel_listed or ancestor.get('text_lists_name', 'missing') != text_listed:
+                    raise ValueError('hidden ancestor membership mismatch')
+                ancestor_path += '/' + name
+            if (observation['parent_text'] != ancestors[-1]['text']
+                or observation['parent_verbose'] != ancestors[-1]['verbose']
+                or observation['kernel_parent'] != ancestors[-1]['kernel']):
+                raise ValueError('hidden parent and ancestor evidence mismatch')
             for mode, recursive in [('production', False), ('measurement_recursive', True)]:
                 read = observation[mode]
                 if read.get('root') != root or read.get('recursive') is not recursive or (holds and read.get('descendants_reviewed') is not False) or not read.get('calls'):

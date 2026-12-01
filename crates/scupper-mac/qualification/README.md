@@ -98,7 +98,7 @@ deadline. A gated undo sentinel removes both keys on SIGALRM notification,
 unexpected parent EOF or its 8.5-second deadline, in addition to temporary-session
 teardown. The cell is `continue-on-error` on both pinned runners; the independent
 dead-man uses 1080 seconds, as do the other groups except `pf` (1800 seconds)
-and `contracts` (3180 seconds). The timing regression test
+and `contracts` (3360 seconds). The timing regression test
 requires this deadline to exceed both hijack case budgets plus final restore's
 240-second maximum, and to cover the larger probe group plus that maximum.
 Final recovery gets its own budget: 10 seconds plus two seconds per incomplete
@@ -320,9 +320,9 @@ Every pf case JSON includes elapsed_ms. Q-REFS resets on exit; incomplete
 injection writers defer reset to the journaled group restore.
 
 
-The `contracts` group runs on both runners, with a 31-minute run step,
-30-minute launchd worker budget, and 3180-second independent dead-man. Its
-100-minute job reserves setup and final restoration time. It runs Q-ANCHOR,
+The `contracts` group runs on both runners, with a 34-minute run step,
+33-minute launchd worker budget, and 3360-second independent dead-man. Its
+103-minute job reserves setup and final restoration time. It runs Q-ANCHOR,
 Q-CONTRACTS (core and anchor verdicts separately), Q-E2E, Q-FLUSH and then
 Q-DESCENDANTS, Q-DESC-CLASSES, Q-DESC-BOUNDS, Q-DESC-COUNT, Q-DESC-HIDDEN-D1
 and Q-DESC-HIDDEN-D2. All cases use the root-owned harness covered by complete
@@ -340,21 +340,25 @@ is distinct from an empty existing ruleset. Extra/unknown lines, missing ALTQ,
 unknown builds and incomplete evidence remain errors. The enable/token rows
 remain unchanged. Reviewing text does not qualify production enforcement.
 
-`read_anchor` returns `None` for absence of active configuration: either a
-complete parent inventory lacks the owned child and agrees with the pinned
-missing-anchor filter result (a missing parent also requires a complete root
-inventory lacking that parent), or all configuration classes are completely
-empty. Listed descendants remain foreign content on 24H232 and 25G332: both
-reviewed rows explicitly set `descendants_reviewed = false`. With a future true
-row, every exact descendant must have complete, empty `-sr`, `-sn`, `-sd`, `-sT`
-and recursively checked `-sA` classes. Paths must stay strictly below the owned
-root plus `/`; depth is bounded at 8 below the root and count at 64 including
-that root. Existing time/output bounds and the shared deadline still apply.
-Exceeded bounds, incomplete reads, unexpected text and any nonempty descendant
-class return Err. `Some(own_policy)` requires the same empty descendant proof.
-`Some("")` never occurs. Configuration absence does not prove namespace
-reclamation or absence of runtime states or src nodes. Empty anchor names,
-including the qualification parent, can remain until reboot on both builds.
+`read_anchor` returns `None` for no committed (active) configuration in any
+ruleset class (filter/scrub, nat/rdr/binat, tables, dummynet) at or under the
+owned path, assuming no other writer changes that subtree during the read.
+Empty retained anchors count as absent. Parent presence comes from the kernel
+census; complete `-sA` inventories must equal the kernel names with every
+underscore-prefixed name removed. Missing-parent results must agree in both
+inventories and with the root CLI list. An absent owned path must also agree
+with the pinned missing-anchor filter result.
+
+Both reviewed rows enable the kernel census and retain
+`descendants_reviewed = false`: every kernel-listed child is foreign content,
+including hidden names. With a future true row, every exact descendant must
+have complete, empty `-sr`, `-sn`, `-sd`, `-sT` and agreeing `-sA` classes.
+Paths stay strictly below the owned root plus `/`; depth is bounded at 8 below
+the root and count at 64 including that root. Kernel censuses are repeated
+after class reads. Existing time/output bounds and the shared deadline apply.
+Exceeded bounds, incomplete reads, disagreement and any nonempty descendant
+class return Err. `Some(own_policy)` requires the same checks; `Some("")` never
+occurs. Empty anchor names can remain until reboot on both builds.
 
 On builds outside the reviewed table, `load_anchor` attempts only byte-exact
 canonical Lockdown at the owned `com.apple/scupper` (or qualification
@@ -767,25 +771,39 @@ mutation test. The journal test removes its temporary directory during unwinding
 Dead-man arming retains only the last launchd poll status and writes it after
 polling, avoiding one new evidence file per poll.
 
-Q-DESC-HIDDEN-D1 and Q-DESC-HIDDEN-D2 are independent three-minute measurement
-cases with nine routes each, each sample in a fresh `FixtureNames` subtree.
-D1 measures `<fx>/_pf`; D2 measures `<fx>/x/_pf` and retains an empty named
-child beneath `x`. Eighteen 15-second sample reserves cannot fit a single
-150-second observation window. Each depth has its own 150-second observation
-window and thirty-second final cleanup reserve (9 × 15 + 30 = 165 ≤ 180).
-The contracts cases total 29 minutes; one minute of completion margin gives
-the 30-minute worker and another minute gives the 31-minute run step. The job
-limit is 100 minutes (41 setup + 31 run + 22 restore + 1 export + 4 checks
-= 99 minutes of step ceilings). Every setup and artifact step has an explicit
+Q-DESC-HIDDEN-D1 and Q-DESC-HIDDEN-D2 are independent four- and five-minute
+measurement cases with twelve routes each, each sample in a fresh `FixtureNames`
+subtree. D1 measures children below `<fx>`; D2 measures below `<fx>/x` and
+retains an empty named child beneath `x`. The original nine routes target `_pf`.
+Three additional table-add routes target `_x` (`table-add-x`), `_pf/_pf`
+(`table-add-nested`) and `_pf/c` (`table-add-visible`). All table-add routes use
+`-t q -T add 192.0.2.9`.
+
+The timing model retains the original 15-second sample allowance and adds five
+seconds for each ancestor beyond the immediate parent: two text inventories,
+one kernel census and durable evidence writes. D1 reserves 10 × 15 + 2 × 20
+= 190 seconds within a 210-second observation window. D2 reserves 10 × 20 +
+2 × 25 = 250 seconds within 270 seconds. Each keeps thirty seconds for final
+cleanup: 210 + 30 = 240 and 270 + 30 = 300 seconds. Per-row `duration_ms`
+measures freshness, setup, inventories, both reads and cleanup; the row records
+`reserved_sample_seconds` for comparison on the next native run. These are
+bounded allowances, pending native timing confirmation.
+
+The contracts cases total 32 minutes; one minute of completion margin gives
+the 33-minute worker and another minute gives the 34-minute run step. The job
+limit is 103 minutes (41 setup + 34 run + 22 restore + 1 export + 4 checks
+= 102 minutes of step ceilings). Every setup and artifact step has an explicit
 ceiling, and the timing test sums applicable steps for every matrix group.
 Other job limits are 80 minutes for pf and 75 minutes for the remaining groups.
 The restore step covers two 600-second calls with two minutes of margin.
-Only contracts may arm the dead-man for 53 minutes (3180 seconds), exceeding
-31 run + 2 × 10 final restore + 1 reserve = 52 minutes. Setup plus export and
-checks reserve 46 minutes, so the 100-minute job exceeds 53 + 46 = 99 minutes.
+Only contracts may arm the dead-man for 56 minutes (3360 seconds), exceeding
+34 run + 2 × 10 final restore + 1 reserve = 55 minutes. Setup plus export and
+checks reserve 46 minutes, so the 103-minute job exceeds 56 + 46 = 102 minutes.
 Other groups retain the 30-minute arming maximum. Slow or incomplete native
-observations can still end Inconclusive; this split preserves the reserves
-without claiming runner timing.
+observations can still end Inconclusive.
+The six new samples retain at most 22 fixture paths plus six namespaces. The
+existing restore model gives 129.592 + (208 + 28) × 0.55 = 259.392 seconds;
+the unchanged 600-second cap retains more than 50% headroom.
 Both cases attempt optimizer-none direct loads of filter, table, NAT and dummynet
 content, table creation with `-T add`, inline `anchor "_pf"` filter/table/NAT
 loads, and inline `nat-anchor "_pf"` NAT syntax. Syntax rejection is retained
@@ -795,20 +813,23 @@ and the individual `desc-hidden-d1-NN.json` / `desc-hidden-d2-NN.json` rows
 retain the observations, updated after each sample.
 
 Before each attempt, direct `-sr`, `-sn`, `-sT`, `-sA`, `-sd` and `-t q -T show`
-rows capture a missing `_pf` path beneath an existing empty node. Kernel checks
-confirm the existing parent and missing target. After every attempt, the case
-records both parent text inventories (`-sA` and `-sA -v`), parent kernel
-enumeration with cap 256, all six direct reads, and `pfanchor::read` at the
+rows capture a missing target beneath an existing empty fixture. Kernel checks
+confirm the missing target; the immediate hidden parent may also be absent for
+a nested route, since the table-add attempt creates its ancestors implicitly. After every attempt, the case
+records every ancestor from the fixture root through the immediate parent,
+with text inventories (`-sA` and `-sA -v`), kernel enumeration with cap 256,
+and explicit kernel/text membership results for the next path component.
+Unknown membership is null. It also retains all six direct reads, and `pfanchor::read` at the
 fixture root. The production read uses `qualified` and the real REVIEWS; the
 second read uses qualification-only recursion and kernel inventory merging.
 Accepted inline content is also measured after flushing its parent's filter
 and translation references, with direct reads establishing what remains.
 
-A complete direct read showing populated `_pf` content together with
+A complete direct read showing populated hidden content together with
 `Ok(None)` from either the production read (real REVIEWS, descendants flag
 false) or the measurement-only recursive read is ContractViolation. Direct
 population includes `-sr`, `-sn`, `-sT`, `-sd`, `-t q -T show` addresses and
-`-sA` children of the `_pf` path. The finding records both read results and
+`-sA` children of the target path. The finding records both read results and
 identifies the absent mode, exact path, class, route and phase. Any such finding
 retains precedence over later incomplete observations or cleanup failures. AssumptionHolds requires every
 route at its depth to be completely refused, complete population observations
@@ -820,10 +841,10 @@ has zero iterations, no command evidence, and an explicit environment-failure
 reason produced before fixture mutation. No native result for these cases
 has been recorded in this change.
 
-The first 150 seconds cover observations; cleanup retains the final thirty
-seconds of the case. Every implicit parent and `_pf` target is journaled before
-modification. Shared control cleanup replaces the exact `_pf` name through its
-parent with empty filter, NAT and dummynet syntax and attempts `-T kill` for
+The observation windows above retain the final thirty seconds for cleanup.
+Every implicit ancestor and target is journaled before modification. Shared
+control cleanup replaces each exact hidden child or child below `_pf` through
+its immediate parent with empty filter, NAT and dummynet syntax and attempts `-T kill` for
 `q`; parent class flushes and direct reads then verify removal. Refused cleanup
 syntax remains in raw evidence. Any remaining content fails cleanup and stops
 all further routes in the case. A failure in D1 also blocks D2 before fixture
@@ -838,9 +859,15 @@ changing the adapter, engine, or `descendants_reviewed = false`.
 
 ## Measurement limits
 
-Measurement pins cover 24H232 and 25G332. They do not enable production
-descendant coverage. These limits describe the retained evidence; they do not
-establish additional native measurements.
+Measurement pins cover 24H232 and 25G332. Both builds enable the production
+read-only kernel child census, including hidden underscore names, while keeping
+descendant coverage disabled. `None` means no committed (active) configuration
+in any ruleset class (filter/scrub, nat/rdr/binat, tables, dummynet) at or under
+the owned path, assuming no other writer changes that subtree during the read.
+Empty retained anchors count as absent. Uncommitted transaction rulesets and
+inactive tables, and runtime states/source-tracking nodes, are not covered.
+Repeated kernel censuses are a bounded mitigation for concurrent change, not a
+snapshot. These limits do not establish additional native measurements.
 
 Q-DESCENDANTS retains findings for every parent, including `""`, `scupper-qual`
 and `scupper-qual/children`. Attribute each finding by its recorded parent before

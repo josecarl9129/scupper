@@ -6,7 +6,6 @@ use super::{
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    fmt::Write as _,
     fs,
     io::Write,
     os::unix::fs::OpenOptionsExt,
@@ -835,7 +834,6 @@ struct AnchorInventory<'a> {
     out: &'a Path,
     deadline: Instant,
     measurement_descendants: bool,
-    child_cap: u32,
     descendant_paths: std::collections::BTreeSet<String>,
     last_read: String,
     captures: Vec<super::super::Evidence>,
@@ -848,13 +846,6 @@ impl<'a> AnchorInventory<'a> {
             measurement_descendants: path == "scupper-qual/children"
                 || path.starts_with("scupper-qual/children/")
                 || super::super::desc_controls::fixture_path(path),
-            // The control Count proof must reach the adapter's 64-path guard,
-            // including its 65-child sample, without overflowing this raw census.
-            child_cap: if super::super::desc_controls::fixture_path(path) {
-                256
-            } else {
-                64
-            },
             descendant_paths: std::collections::BTreeSet::default(),
             last_read: String::new(),
             captures: Vec::new(),
@@ -871,6 +862,26 @@ impl crate::decode::pfanchor::Commands for AnchorInventory<'_> {
         // Harness-only absence/restore measurement; never native qualification.
         Ok(self.measurement_descendants
             || crate::decode::pfanchor::descendants_reviewed(&self.build()?))
+    }
+    fn kernel_children(
+        &mut self,
+        path: &str,
+    ) -> std::result::Result<Option<Vec<String>>, crate::platform::SysError> {
+        if Instant::now() >= self.deadline {
+            return Err(crate::platform::SysError::TimedOut);
+        }
+        self.last_read = format!("DIOCGETRULESETS/DIOCGETRULESET {path}");
+        let kernel = scupper_darwin::pf_rulesets(path, 64);
+        write_json(
+            self.out,
+            &format!("{}.json", unique("anchor-kernel-inventory")),
+            &json!({"path":path,"cap":64,"kernel":format!("{kernel:?}"),"qualification_absence_only":true}),
+        )
+        .map_err(|_| crate::platform::SysError::Unknown)?;
+        if Instant::now() >= self.deadline {
+            return Err(crate::platform::SysError::TimedOut);
+        }
+        kernel.map_err(|_| crate::platform::SysError::Unknown)
     }
     fn call(
         &mut self,
@@ -918,52 +929,19 @@ impl crate::decode::pfanchor::Commands for AnchorInventory<'_> {
                 error,
             )
         })?;
-        if self.measurement_descendants && op == Operation::Inventory {
-            let parent = if args.len() == 3 { args[1] } else { "" };
-            write!(
-                &mut self.last_read,
-                "; DIOCGETRULESETS/DIOCGETRULESET {parent}"
-            )
-            .map_err(|_| crate::platform::SysError::Unknown)?;
-            let kernel = scupper_darwin::qual_pf_rulesets_with_cap(parent, self.child_cap);
-            write_json(self.out, &format!("{}.json", unique("anchor-kernel-inventory")),
-                &json!({"path":parent,"kernel":format!("{kernel:?}"),"text":format!("{text:?}"),"qualification_absence_only":true}))
-                .map_err(|_| crate::platform::SysError::Unknown)?;
-            return super::super::desc_inventory::merge(
-                text,
-                kernel.map_err(|_| crate::platform::SysError::Unknown)?,
-                parent,
-            );
-        }
         Ok(text)
     }
 }
 // Cleanup authority is confined to the independently journaled disposable root.
 fn measurement_paths(io: &mut AnchorInventory<'_>, root: &str) -> Result<Vec<String>> {
-    let mut paths = Vec::new();
-    let mut pending = vec![(root.to_owned(), 0)];
-    let mut count = 1;
-    while let Some((path, depth)) = pending.pop() {
-        if scupper_darwin::qual_pf_rulesets(&path)?.is_none() {
-            continue;
-        }
-        let Text::Present(text) = io.call(Operation::Inventory, &["-a", &path, "-sA"], &[])? else {
-            return Err("incomplete measurement subtree inventory".into());
-        };
-        let children = crate::decode::pfanchor::inventory_at(&text, &path)?
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<std::collections::BTreeSet<_>>();
-        for child in children {
-            count += 1;
-            if depth >= 8 || count > 64 {
-                return Err("measurement subtree bound exceeded".into());
-            }
-            pending.push((format!("{path}/{child}"), depth + 1));
-        }
-        paths.push(path);
-    }
-    Ok(paths)
+    super::super::desc_inventory::cleanup_paths(
+        root,
+        |path| {
+            scupper_darwin::qual_pf_rulesets(path).map_err(|_| crate::platform::SysError::Unknown)
+        },
+        |path| io.call(Operation::Inventory, &["-a", path, "-sA"], &[]),
+    )
+    .map_err(Into::into)
 }
 // Never issue modifying commands on underscore paths. Read every class even
 // after a read failure, and distinguish actual configuration from persistent names.
@@ -1171,7 +1149,7 @@ pub(super) fn control_read(
     let result = crate::decode::pfanchor::AnchorPath::new(root)
         .and_then(|path| crate::decode::pfanchor::read(&mut io, &path));
     let evidence = json!({"root":root,"recursive":io.inner.measurement_descendants,
-        "calls":io.inner.captures,"successful_steps":io.successful,"injected_after":after_steps,
+        "kernel_child_cap":64,"calls":io.inner.captures,"successful_steps":io.successful,"injected_after":after_steps,
         "adapter_result":format!("{result:?}")});
     (result, evidence)
 }
