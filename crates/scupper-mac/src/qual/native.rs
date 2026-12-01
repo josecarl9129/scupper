@@ -982,6 +982,7 @@ fn restore(out: &Path, deadline: Instant) -> Result<Restore> {
 
 fn save_case(out: &Path, result: &CaseResult) -> Result<()> {
     write_json(out, &format!("{}.json", result.case), result)?;
+    println!("{}", super::progress::line(result));
     eprintln!(
         "{}: {:?}: {}",
         result.case,

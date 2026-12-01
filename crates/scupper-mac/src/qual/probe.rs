@@ -273,7 +273,7 @@ mod tests {
             .sum();
         assert!(deadlines[0] >= probe_seconds + super::super::model::MAX_FINAL_RESTORE_SECONDS);
         let restore_minutes = workflow
-            .split("- name: Restore and stop dead-man")
+            .split("- name: Restore qualification state")
             .nth(1)
             .ok_or("missing always-step recovery")?
             .lines()

@@ -481,6 +481,29 @@ mod tests {
             budget.cell_budget_minutes
         )));
         assert_eq!(run, 22 * 60);
+        let step_minutes = |name: &str| -> Result<u64, Box<dyn std::error::Error>> {
+            Ok(workflow
+                .split(&format!("- name: {name}"))
+                .nth(1)
+                .ok_or("missing recovery/export step")?
+                .split("- name:")
+                .next()
+                .ok_or("step boundary")?
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("timeout-minutes: "))
+                .ok_or("step timeout")?
+                .parse()?)
+        };
+        let restore = step_minutes("Restore qualification state")?;
+        let export = step_minutes("Stop dead-man and export evidence")?;
+        assert_eq!(restore, 10);
+        assert_eq!(export, 1);
+        // Reserve setup and final artifact checks as well as both always steps.
+        assert_eq!(
+            6 * 60 + run + (restore + export + 1) * 60,
+            u64::from(budget.cell_budget_minutes) * 60
+        );
+        assert!(restore * 60 > 2 * MAX_FINAL_RESTORE_SECONDS);
         assert!(include_str!("tool.rs").contains("\"contracts\" => 21 * 60"));
         assert!(
             cases + 60 <= 21 * 60,

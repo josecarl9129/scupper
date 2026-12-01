@@ -121,7 +121,7 @@ fn census(root: &str) -> Result<Vec<String>> {
         if !seen.insert(path.clone()) {
             return Err("duplicate cleanup path".into());
         }
-        if let Some(names) = scupper_darwin::qual_pf_rulesets(&path)? {
+        if let Some(names) = scupper_darwin::qual_pf_rulesets_with_cap(&path, 256)? {
             for name in names {
                 pending.push(format!("{path}/{name}"));
             }
@@ -224,7 +224,7 @@ fn fresh(session: &Session<'_>, calls: &mut Vec<Evidence>) -> Result<()> {
         vec![(parent, "r8-namespace"), (session.root.as_str(), "anchor")]
     };
     for (path, kind) in paths {
-        if scupper_darwin::qual_pf_rulesets(path)?.is_some() {
+        if scupper_darwin::qual_pf_rulesets_with_cap(path, 256)?.is_some() {
             return Err("control fixture already exists".into());
         }
         let rows = class_rows(session, path)?;
@@ -235,7 +235,7 @@ fn fresh(session: &Session<'_>, calls: &mut Vec<Evidence>) -> Result<()> {
             &rows,
             None,
         )?;
-        if !absent || scupper_darwin::qual_pf_rulesets(path)?.is_some() {
+        if !absent || scupper_darwin::qual_pf_rulesets_with_cap(path, 256)?.is_some() {
             return Err("control fixture absence disagrees".into());
         }
         append(session.out, kind, path)?;
@@ -423,7 +423,7 @@ pub(super) fn namespace_absent(
         adapter_reads: vec![],
         cleanup_seconds: 30,
     };
-    let names = scupper_darwin::qual_pf_rulesets(parent)?.unwrap_or_default();
+    let names = scupper_darwin::qual_pf_rulesets_with_cap(parent, 256)?.unwrap_or_default();
     let known = roots
         .iter()
         .filter(|root| root.split('/').next() == Some(parent))

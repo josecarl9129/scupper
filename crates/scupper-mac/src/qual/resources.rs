@@ -822,6 +822,7 @@ struct AnchorInventory<'a> {
     out: &'a Path,
     deadline: Instant,
     measurement_descendants: bool,
+    child_cap: u32,
     descendant_paths: std::collections::BTreeSet<String>,
     last_read: String,
     captures: Vec<super::super::Evidence>,
@@ -834,6 +835,13 @@ impl<'a> AnchorInventory<'a> {
             measurement_descendants: path == "scupper-qual/children"
                 || path.starts_with("scupper-qual/children/")
                 || super::super::desc_controls::fixture_path(path),
+            // The control Count proof must reach the adapter's 64-path guard,
+            // including its 65-child sample, without overflowing this raw census.
+            child_cap: if super::super::desc_controls::fixture_path(path) {
+                256
+            } else {
+                64
+            },
             descendant_paths: std::collections::BTreeSet::default(),
             last_read: String::new(),
             captures: Vec::new(),
@@ -904,7 +912,7 @@ impl crate::decode::pfanchor::Commands for AnchorInventory<'_> {
                 "; DIOCGETRULESETS/DIOCGETRULESET {parent}"
             )
             .map_err(|_| crate::platform::SysError::Unknown)?;
-            let kernel = scupper_darwin::qual_pf_rulesets(parent);
+            let kernel = scupper_darwin::qual_pf_rulesets_with_cap(parent, self.child_cap);
             write_json(self.out, &format!("{}.json", unique("anchor-kernel-inventory")),
                 &json!({"path":parent,"kernel":format!("{kernel:?}"),"text":format!("{text:?}"),"qualification_absence_only":true}))
                 .map_err(|_| crate::platform::SysError::Unknown)?;

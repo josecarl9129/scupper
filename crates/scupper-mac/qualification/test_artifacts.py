@@ -54,6 +54,91 @@ class ArtifactTests(unittest.TestCase):
         self.assertIn('("Q-DESC-CLASSES", super::desc_controls::classes)', worker)
         self.assertIn('("Q-DESC-BOUNDS", super::desc_controls::bounds)', worker)
 
+    def qualification_step(self, name):
+        workflow = (REPO / ".github/workflows/ci.yml").read_text()
+        step = workflow.split("      - name: " + name + "\n", 1)[1]
+        return re.split(r"^      - (?:name:|uses:)", step, maxsplit=1, flags=re.M)[0]
+
+    def test_restore_and_export_have_independent_always_deadlines(self):
+        restore = self.qualification_step("Restore qualification state")
+        export = self.qualification_step("Stop dead-man and export evidence")
+        for step, minutes in [(restore, 10), (export, 1)]:
+            self.assertIn("if: always()", step)
+            self.assertIn(f"timeout-minutes: {minutes}\n", step)
+        self.assertIn('exit "$restore_status"', restore)
+        self.assertNotIn("/usr/bin/tar", restore)
+        self.assertNotIn("restore_status", export)
+        # The export gate must cover every launchd campaign mode, even if restore
+        # timed out before reaching its normal stop-writers phase.
+        jobs = (REPO / "crates/scupper-mac/src/qual/jobs.rs").read_text()
+        modes = re.findall(r'"([a-z0-9-]+)"', jobs.split("MODES:", 1)[1].split("];", 1)[0])
+        loop = export.split("for mode in ", 1)[1].split("; do", 1)[0].split()
+        self.assertEqual(loop, modes)
+
+    def test_failed_or_interrupted_restore_still_exports_only_after_workers_stop(self):
+        restore = self.qualification_step("Restore qualification state")
+        export = self.qualification_step("Stop dead-man and export evidence")
+        source = self.root / "evidence"
+        source.mkdir()
+        (source / "preflight.json").write_text('{}')
+        (source / "Q-DESC-BOUNDS.json").write_text('preserved verdict')
+        (source / "storage.dmg").write_text('excluded')
+        restore_command = self.root / "restore-command"
+        restore_command.write_text('#!/bin/bash\nexit 7\n')
+        restore_command.chmod(0o755)
+        launchctl = self.root / "launchctl"
+        launchctl.write_text('''#!/bin/bash
+service="$2"
+case "$1" in
+  bootout)
+    if [ "$service" = "$BLOCKED_SERVICE" ]; then exit 1; fi
+    if [ "$service" = system/net.scupper.qual.restore ]; then rm -f deadman-alive; fi
+    exit 0 ;;
+  print)
+    if [ "$service" = "$BLOCKED_SERVICE" ]; then exit 0; fi
+    if [ "$service" = system/net.scupper.qual.restore ] && [ -f deadman-alive ]; then exit 0; fi
+    exit 113 ;;
+esac
+exit 1
+''')
+        launchctl.chmod(0o755)
+
+        def script(step):
+            body = step.split("        run: |\n", 1)[1]
+            body = "\n".join(line[10:] for line in body.splitlines())
+            return (body.replace("/usr/bin/sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT ", "")
+                    .replace("/usr/bin/sudo ", "")
+                    .replace("/private/var/db/scupper-qual/evidence", shlex.quote(str(source)))
+                    .replace("/private/var/db/scupper-qual/scupper-mac-qual", shlex.quote(str(restore_command)))
+                    .replace("/bin/launchctl", shlex.quote(str(launchctl))))
+
+        failed = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script(restore)],
+                                cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(failed.returncode, 7, failed.stderr)
+        # Running the independent step also models a restore step killed before
+        # it could execute any export or stop-deadman commands.
+        for blocked in ["system/net.scupper.qual.restore", "system/net.scupper.qual.r4-contracts", ""]:
+            with self.subTest(blocked=blocked):
+                (self.root / "deadman-alive").touch()
+                env = dict(os.environ, BLOCKED_SERVICE=blocked)
+                exported = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script(export)],
+                                          cwd=self.root, env=env, capture_output=True, text=True)
+                verdict = self.root / "qual-out/Q-DESC-BOUNDS.json"
+                self.assertEqual(exported.returncode, 1 if blocked else 0, exported.stderr)
+                self.assertEqual(verdict.exists(), not blocked)
+                if not blocked:
+                    self.assertEqual(verdict.read_text(), "preserved verdict")
+                    self.assertFalse((self.root / "qual-out/storage.dmg").exists())
+
+    def test_launchd_case_progress_reaches_run_stdout_before_worker_completion(self):
+        native = (REPO / "crates/scupper-mac/src/qual/native.rs").read_text()
+        save = native.split("fn save_case(", 1)[1].split("fn capture(", 1)[0]
+        self.assertIn('println!("{}", super::progress::line(result))', save)
+        tool = (REPO / "crates/scupper-mac/src/qual/tool.rs").read_text()
+        wait = tool.split("pub(super) fn launch_job(", 1)[1].split("fn group_gone(", 1)[0]
+        self.assertLess(wait.index("report_progress(out, &mut progress)?"), wait.index("if record.exists()"))
+        self.assertIn('println!("{line}")', tool.split("fn report_progress(", 1)[1].split("pub(super) fn launch_job(", 1)[0])
+
     def desc_rows(self, bounds=False):
         from desc_artifacts import FOREIGN, BOUND, BUDGET
         import copy
@@ -496,7 +581,9 @@ class ArtifactTests(unittest.TestCase):
         self.assertIn("paths.lock == Path::new(PRODUCTION_LOCK)", native)
         self.assertIn("paths.control == Path::new(PRODUCTION_CONTROL)", native)
         stage = REPO / "crates/scupper-mac/src/qual/child_stage.rs"
-        self.assertIn('const CHILD: &str = "/opt/scupper/wireguard-go"', stage.read_text())
+        self.assertIn('const CHILD: &str = crate::platform::DEFAULT_CHILD_PATH;', stage.read_text())
+        platform = (REPO / "crates/scupper-mac/src/platform.rs").read_text()
+        self.assertIn('const DEFAULT_CHILD_PATH: &str = "/opt/scupper/wireguard-go";', platform)
         for path in paths:
             if path != stage and path.parent.name == "qual":
                 self.assertNotIn('"/opt/scupper', path.read_text(), str(path))

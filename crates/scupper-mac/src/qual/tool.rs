@@ -1120,6 +1120,19 @@ fn gated_bootstrap(out: &Path, plist: &Path) -> Result<Value> {
     )?;
     Ok(value)
 }
+fn report_progress(out: &Path, progress: &mut super::super::progress::Progress) -> Result<()> {
+    for line in progress.poll(|id| -> Result<Option<CaseResult>> {
+        let path = out.join(format!("{id}.json"));
+        if path.exists() {
+            read_json(&path).map(Some)
+        } else {
+            Ok(None)
+        }
+    })? {
+        println!("{line}");
+    }
+    Ok(())
+}
 pub(super) fn launch_job(out: &Path, mode: &str, keep_alive: bool) -> Result<(String, Value)> {
     let service = super::super::jobs::service(mode).ok_or("unknown launchd mode")?;
     let label = service
@@ -1142,6 +1155,22 @@ pub(super) fn launch_job(out: &Path, mode: &str, keep_alive: bool) -> Result<(St
             keep = if keep_alive { "true" } else { "false" }
         ),
     )?;
+    let mut progress = super::super::progress::Progress::new(
+        super::Manifest::bundled()?
+            .cases
+            .into_iter()
+            .filter(|case| case.group == mode)
+            .map(|case| case.id)
+            .chain(
+                (mode == "contracts")
+                    .then_some([
+                        "Q-CONTRACTS-core".to_owned(),
+                        "Q-CONTRACTS-anchor".to_owned(),
+                    ])
+                    .into_iter()
+                    .flatten(),
+            ),
+    );
     let boot = gated_bootstrap(out, &plist)?;
     write_json(out, &format!("tool-bootstrap-{mode}.json"), &boot)?;
     if mode == "exit" {
@@ -1156,8 +1185,12 @@ pub(super) fn launch_job(out: &Path, mode: &str, keep_alive: bool) -> Result<(St
         });
     let record = out.join(format!("tool-worker-{mode}.json"));
     while Instant::now() < until {
+        report_progress(out, &mut progress)?;
         if record.exists() {
             let value: Value = read_json(&record)?;
+            // Drain after the final record too, covering publication between
+            // the first poll and the worker's completion record.
+            report_progress(out, &mut progress)?;
             if let Some(error) = value["error"].as_str() {
                 return Err(format!("launchd {mode} worker failed: {error}").into());
             }

@@ -30,6 +30,8 @@ mod pf_check;
 #[cfg(any(target_os = "macos", test))]
 mod probe;
 #[cfg(any(target_os = "macos", test))]
+mod progress;
+#[cfg(any(target_os = "macos", test))]
 mod recovery;
 #[cfg(any(target_os = "macos", test))]
 #[path = "resources/undo.rs"]

@@ -394,9 +394,11 @@ jobs:
         if: matrix.group != 'tool-mutants'
         timeout-minutes: ${{ matrix.group == 'contracts' && 22 || matrix.group == 'tool' && 10 || matrix.group == 'store' && 10 || matrix.group == 'pf' && 24 || (matrix.group == 'pf-x' || matrix.group == 'pf-x-stale') && 5 || 18 }}
         run: /usr/bin/sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,ImageOS,ImageVersion,RUNNER_NAME,GITHUB_RUN_ID,GITHUB_SHA /private/var/db/scupper-qual/scupper-mac-qual run --group ${{ matrix.group }} --out /private/var/db/scupper-qual/evidence --disposable-runner
-      - name: Restore and stop dead-man
+      # Contracts reserve 6 min setup, 22 run, 10 restore, 1 export and 1
+      # check/summary/upload within the unchanged 40-minute job limit.
+      - name: Restore qualification state
         if: always()
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           mkdir -p qual-out
           restore_status=0
@@ -406,21 +408,34 @@ jobs:
           if /usr/bin/sudo /bin/test -f /private/var/db/scupper-qual/evidence/restored.json; then
             /usr/bin/sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT /private/var/db/scupper-qual/scupper-mac-qual restore --out /private/var/db/scupper-qual/evidence --disposable-runner || restore_status=$?
           fi
+          exit "$restore_status"
+      - name: Stop dead-man and export evidence
+        if: always()
+        timeout-minutes: 1
+        run: |
+          mkdir -p qual-out
           # Redirections are opened by the runner, never by a privileged process.
           /usr/bin/sudo /bin/launchctl print system/net.scupper.qual.restore > qual-out/deadman-final-status.log 2>&1 || true
-          if [ "$restore_status" -eq 0 ]; then
-            /usr/bin/sudo /bin/launchctl bootout system/net.scupper.qual.restore > qual-out/deadman-bootout.log 2>&1 || cat qual-out/deadman-bootout.log
-          fi
+          /usr/bin/sudo /bin/launchctl bootout system/net.scupper.qual.restore > qual-out/deadman-bootout.log 2>&1 || cat qual-out/deadman-bootout.log
           if /usr/bin/sudo /bin/launchctl print system/net.scupper.qual.restore > qual-out/deadman-after-bootout.log 2>&1; then
             cat qual-out/deadman-after-bootout.log
-            restore_status=1
+            exit 1
           fi
-          # Export only after the worker is gone. Root only reads its protected
-          # evidence; the unprivileged tar creates the artifact files.
+          # Restore may have timed out before stopping campaign workers. Stop
+          # every fixed qualification label too; never export beside a writer.
+          for mode in tools pf pf-x pf-x-stale bootout kill9 group process real rosetta exit contracts; do
+            service="system/net.scupper.qual.r4-$mode"
+            /usr/bin/sudo /bin/launchctl bootout "$service" > "qual-out/worker-$mode-bootout.log" 2>&1 || true
+            if /usr/bin/sudo /bin/launchctl print "$service" > "qual-out/worker-$mode-after-bootout.log" 2>&1; then
+              cat "qual-out/worker-$mode-after-bootout.log"
+              exit 1
+            fi
+          done
+          # Root only reads its protected evidence; the unprivileged tar creates
+          # artifact files only after all qualification services are gone.
           if /usr/bin/sudo /bin/test -d /private/var/db/scupper-qual/evidence; then
             /usr/bin/sudo /usr/bin/tar --exclude=storage.dmg --exclude=storage-mount --exclude=r5-fixtures --exclude=scratch-sleep --exclude=renamed-sleep --exclude=hard-sleep -C /private/var/db/scupper-qual/evidence -cf - . | tar --no-same-owner -C qual-out -xf -
           fi
-          exit "$restore_status"
       - name: Check artifact redaction and executable identity
         if: always()
         run: python3 crates/scupper-mac/qualification/check-artifacts.py qual-out

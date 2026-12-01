@@ -41,6 +41,7 @@ pub(crate) enum CensusError {
 }
 pub(crate) fn enumerate(
     path: &str,
+    child_cap: u32,
     mut ioctl: impl FnMut(u32, &mut Request) -> Result<(), i32>,
 ) -> Result<Option<Vec<String>>, CensusError> {
     let mut request = Request::new(path).ok_or(CensusError::Invalid)?;
@@ -50,7 +51,7 @@ pub(crate) fn enumerate(
         Err(error) => return Err(CensusError::Io(error)),
     }
     let count = request.nr;
-    if count > 64 {
+    if count > child_cap {
         return Err(CensusError::Overflow);
     }
     let mut names = std::collections::BTreeSet::new();
@@ -90,16 +91,16 @@ mod tests {
     use super::*;
     #[test]
     fn missing_anchor_errno_only_on_initial_count() {
-        assert_eq!(enumerate("fresh", |_, _| Err(22)), Ok(None));
+        assert_eq!(enumerate("fresh", 64, |_, _| Err(22)), Ok(None));
         for errno in [2, 16, 5] {
             assert_eq!(
-                enumerate("fresh", |_, _| Err(errno)),
+                enumerate("fresh", 64, |_, _| Err(errno)),
                 Err(CensusError::Io(errno))
             );
         }
         for fail_at in [1, 2] {
             let mut call = 0;
-            let result = enumerate("fresh", |command, request| {
+            let result = enumerate("fresh", 64, |command, request| {
                 call += 1;
                 if call == fail_at + 1 {
                     return Err(22);
@@ -115,13 +116,42 @@ mod tests {
         }
         let mut calls = 0;
         assert_eq!(
-            enumerate("bad\0path", |_, _| {
+            enumerate("bad\0path", 64, |_, _| {
                 calls += 1;
                 Ok(())
             }),
             Err(CensusError::Invalid)
         );
         assert_eq!(calls, 0);
+    }
+    #[test]
+    fn child_cap_is_explicit_and_overflow_stops_before_row_reads() {
+        for (count, cap, overflow) in [
+            (64, 64, false),
+            (65, 64, true),
+            (65, 256, false),
+            (256, 256, false),
+            (257, 256, true),
+        ] {
+            let mut row_reads = 0;
+            let result = enumerate("fixture", cap, |command, request| {
+                if command == GET_RULESETS {
+                    request.nr = count;
+                } else {
+                    row_reads += 1;
+                    let name = format!("c{}", request.nr);
+                    request.name[..name.len()].copy_from_slice(name.as_bytes());
+                }
+                Ok(())
+            });
+            if overflow {
+                assert_eq!(result, Err(CensusError::Overflow));
+                assert_eq!(row_reads, 0);
+            } else {
+                assert_eq!(result.unwrap().unwrap().len(), count as usize);
+                assert_eq!(row_reads, count);
+            }
+        }
     }
     #[test]
     fn xnu_published_layout_pin_and_darwin_ioctl_encoding() {

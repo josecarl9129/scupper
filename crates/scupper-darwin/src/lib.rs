@@ -57,5 +57,5 @@ mod tests {
 pub use sys::{
     DIOCGETRULESET, DIOCGETRULESETS, PF_RULESET_FIELDS, PF_RULESET_SIZE, proc_control, proc_fds,
     proc_socket_fds, qual_inheritable_fd, qual_ipv4_bound_interface, qual_pf_rulesets,
-    qual_sigchld_refusals, qual_signal_kill, spawn_signal_probe,
+    qual_pf_rulesets_with_cap, qual_sigchld_refusals, qual_signal_kill, spawn_signal_probe,
 };

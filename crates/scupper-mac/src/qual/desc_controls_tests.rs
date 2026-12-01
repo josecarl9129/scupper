@@ -607,6 +607,21 @@ fn cleanup_refuses_component_escape_before_any_command() {
 }
 
 #[test]
+fn cleanup_accepts_all_65_retained_count_fixture_children() {
+    let root = "sq80000/a0";
+    let mut io = Fake::default();
+    for nr in 0..65 {
+        io.create(&format!("{root}/c{nr}"));
+    }
+    let known = io.nodes.keys().cloned().collect::<Vec<_>>();
+    let rows = ["-sr", "-sn", "-sT", "-sA", "-sd"]
+        .map(|flag| evidence(&["-a", root, flag], None, &io.stdout(root, flag), 0));
+    assert!(empty_rows(&Build::fixture("24H232"), root, &rows, &known).is_ok());
+    // A recovery census must still account for every raw pfctl child.
+    assert!(empty_rows(&Build::fixture("24H232"), root, &rows, &known[..64]).is_err());
+}
+
+#[test]
 fn expired_case_deadline_cannot_be_credited_as_injected_budget() {
     let mut io = Fake {
         expire_after_read: true,

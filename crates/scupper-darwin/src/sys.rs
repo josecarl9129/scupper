@@ -1647,10 +1647,21 @@ pub const DIOCGETRULESET: u32 = crate::pf_rulesets::GET_RULESET;
 /// Open/ioctl errno, invalid path/name, changed census, or more than 64 children.
 #[cfg(feature = "qualification")]
 pub fn qual_pf_rulesets(path: &str) -> Result<Option<Vec<String>>, Errno> {
+    qual_pf_rulesets_with_cap(path, 64)
+}
+
+/// Qualification-only census with an explicit per-parent child cap.
+/// The same validation and count recheck as [`qual_pf_rulesets`] apply.
+/// Recovery callers must also bound the total number of traversed paths.
+///
+/// # Errors
+/// Open/ioctl errno, invalid path/name, changed census, or children above the cap.
+#[cfg(feature = "qualification")]
+pub fn qual_pf_rulesets_with_cap(path: &str, child_cap: u32) -> Result<Option<Vec<String>>, Errno> {
     use crate::pf_rulesets::{CensusError, enumerate};
     use std::os::fd::AsFd;
     let fd = pf_open()?;
-    enumerate(path, |command, request| {
+    enumerate(path, child_cap, |command, request| {
         ruleset_ioctl(fd.as_fd(), command, request).map_err(Errno::raw_os_error)
     })
     .map_err(|error| match error {
