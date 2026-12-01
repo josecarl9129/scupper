@@ -11,6 +11,9 @@ import sys
 import tempfile
 import unittest
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 CHECKER = Path(__file__).with_name("check-artifacts.py").resolve()
 REPO = CHECKER.parents[3]
 SHA256 = "a" * 64
@@ -39,11 +42,161 @@ class ArtifactTests(unittest.TestCase):
         self.write_json("Q-SMOKE.json", self.result)
         self.write_json("verdicts.json", [self.result])
 
+    def test_descendant_cases_have_independent_manifest_budgets_and_json(self):
+        manifest = json.loads((REPO / "crates/scupper-mac/qualification/manifest.json").read_text())
+        cases = {case["id"]: case for case in manifest["cases"]}
+        for case in ["Q-DESC-CLASSES", "Q-DESC-BOUNDS"]:
+            self.assertEqual(cases[case]["budget_minutes"], 3)
+            self.assertEqual(cases[case]["group"], "contracts")
+            self.assertEqual(cases[case]["supported_assumptions"], [])
+        self.assertEqual(cases["Q-DESCENDANTS"]["budget_minutes"], 3)
+        worker = (REPO / "crates/scupper-mac/src/qual/contracts.rs").read_text()
+        self.assertIn('("Q-DESC-CLASSES", super::desc_controls::classes)', worker)
+        self.assertIn('("Q-DESC-BOUNDS", super::desc_controls::bounds)', worker)
+
+    def desc_rows(self, bounds=False):
+        from desc_artifacts import FOREIGN, BOUND, BUDGET
+        import copy
+        names = (["Depth", "Count", "Budget"] if bounds else
+                 [f"{kind}-{level}" for level in ["child", "grandchild"]
+                  for kind in ["table-addresses", "table-zero", "dummynet", "nat", "rdr"]]
+                 + ["mixed", "doubled", "anonymous-nat"])
+        rows = []
+        for name in names:
+            phases = ([('last-accepted', 'Ok(None)'), ('injected-budget', BUDGET), ('uninjected-counterpart', 'Ok(None)')]
+                      if name == 'Budget' else [('last-accepted', 'Ok(None)'), ('first-rejected', 'Err(Unknown)' if name == 'Depth' else BOUND)]
+                      + ([('beyond-bound', BOUND)] if name == 'Count' else [])) if bounds else (
+                     [('populated', FOREIGN)] + ([('translation-removed', FOREIGN), ('table-removed', FOREIGN)] if name == 'mixed' else [])
+                     + [('empty-counterpart', 'Ok(None)')])
+            calls = [dict(command=['/sbin/pfctl', '-a', 'sq80000/a0/c', flag], stdin=None,
+                          exit_code=0, stdout={'-sT': 'q\n', '-sn': 'rdr on lo0\n' if name.startswith('rdr') else 'nat on lo0\n', '-sd': 'dummynet in quick\n'}[flag],
+                          stderr='No ALTQ support in kernel\nALTQ related functions disabled\n',
+                          started_unix_ms=0, elapsed_ms=0, timed_out=False, truncated=False)
+                     for flag in ['-sT', '-sn', '-sd']]
+            table = dict(calls[0], command=['/sbin/pfctl', '-a', 'sq80000/a0/c', '-t', 'q', '-T', 'show'],
+                         stdout='' if name.startswith('table-zero') else '192.0.2.9\n')
+            calls.append(table)
+            reads = [dict(phase=phase, adapter_result=outcome, expected=outcome, duration_ms=1) for phase, outcome in phases]
+            rows.append(dict(name=name, fixture_path='sq80000/a0/c', depth=1,
+                             **{'class': 'mixed' if name == 'mixed' else name.split('-child')[0].split('-grandchild')[0] if name.startswith('table-') else 'dummynet' if name.startswith('dummynet') else 'rdr' if name.startswith('rdr') else 'nat'},
+                             calls=calls, fresh_calls=calls, reads=reads, adapter_reads=[dict(calls=[dict(copy.deepcopy(call), started_unix_ms=10) for call in calls], recursive=True, adapter_result=read['adapter_result'],
+                             successful_steps=8 if read['phase'] == 'injected-budget' else 10,
+                             injected_after=8 if read['phase'] == 'injected-budget' else None) for read in reads],
+                             findings=[], duration_ms=10, phase_durations_ms={'setup': 1, 'traversal': 1, 'cleanup': 1}, cleanup={'Ok': {'configuration_absent': True}}))
+            if bounds:
+                rows[-1]['fixture_path'] = 'sq80000/a0'
+            if name == 'Depth':
+                proof = dict(calls[0], command=['/sbin/pfctl', '-a', 'sq80000/a0/a/b/c/d/e/f/g/h', '-sA'],
+                             stdout='  sq80000/a0/a/b/c/d/e/f/g/h/i\n')
+                rows[-1]['adapter_reads'][1]['calls'] = [proof]
+                rows[-1]['reads'][1]['grammar_rejection_call'] = proof
+        return rows
+
+    def test_descendant_artifacts_preserve_calls_errors_empty_pairs_and_durations(self):
+        from desc_artifacts import validate_desc_rows
+        import copy
+        for bounds in [False, True]:
+            rows = self.desc_rows(bounds)
+            validate_desc_rows(rows, bounds=bounds, holds=True)
+            for field in ['fixture_path', 'class', 'depth', 'calls', 'reads', 'adapter_reads', 'fresh_calls', 'duration_ms']:
+                broken = copy.deepcopy(rows)
+                del broken[0][field]
+                with self.assertRaises(ValueError):
+                    validate_desc_rows(broken, bounds=bounds, holds=True)
+            for mutation in [lambda row: row['reads'][0].update(adapter_result='Err(Unknown)'),
+                             lambda row: row.update(cleanup={'Err': 'cleanup failed'}),
+                             lambda row: row['adapter_reads'][0].update(recursive=False),
+                             lambda row: row['calls'][0].update(truncated=True),
+                             lambda row: row.update(duration_ms=-1)]:
+                broken = copy.deepcopy(rows)
+                mutation(broken[0])
+                with self.assertRaises(ValueError):
+                    validate_desc_rows(broken, bounds=bounds, holds=True)
+        rows = self.desc_rows(True)
+        rows[2]['adapter_reads'][1]['successful_steps'] = 0
+        with self.assertRaises(ValueError):
+            validate_desc_rows(rows, bounds=True, holds=True)
+
+    def test_descendant_raw_controls_reject_wrong_paths_markers_and_cardinality(self):
+        import copy
+        from desc_artifacts import validate_desc_rows
+        rows = self.desc_rows()
+        for index, change in [
+            (0, lambda row: row['calls'][0].update(stdout='')),
+            (0, lambda row: row['calls'][0]['command'].__setitem__(3, 'sq80000/a0/wrong')),
+            (0, lambda row: row['calls'][-1].update(stdout='')),
+            (1, lambda row: row['calls'][-1].update(stdout='192.0.2.9\n')),
+            (0, lambda row: row['calls'][0].update(started_unix_ms=11)),
+        ]:
+            broken = copy.deepcopy(rows)
+            change(broken[index])
+            with self.assertRaises(ValueError):
+                validate_desc_rows(broken, holds=True)
+
+    def test_anonymous_refusal_requires_the_actual_rejected_parent_load(self):
+        import copy
+        from desc_artifacts import validate_desc_rows
+        rows = self.desc_rows()
+        row = rows[-1]
+        row.update(fixture_path='sq80000/a0/n/_1', optional=True, refused=True, reads=[], adapter_reads=[])
+        row['calls'] = [dict(row['calls'][0], command=['/sbin/pfctl', '-o', 'none', '-a', 'sq80000/a0/n', '-f', '-'],
+                             stdin='anchor {\n nat on lo0 from any to any -> 127.0.0.1\n}\n', exit_code=1)]
+        validate_desc_rows(rows, holds=True)
+        for change in [lambda call: call['command'].__setitem__(4, 'sq80000/a0/wrong'),
+                       lambda call: call.update(stdin=None)]:
+            broken = copy.deepcopy(rows)
+            change(broken[-1]['calls'][0])
+            with self.assertRaises(ValueError):
+                validate_desc_rows(broken, holds=True)
+
+    def test_depth_requires_exact_grammar_call_and_skips_are_inconclusive(self):
+        import copy
+        from desc_artifacts import validate_desc_rows
+        rows = self.desc_rows(True)
+        for field, value in [('stdout', ''), ('command', ['/sbin/pfctl', '-a', 'wrong', '-sA'])]:
+            broken = copy.deepcopy(rows)
+            broken[0]['reads'][1]['grammar_rejection_call'][field] = value
+            with self.assertRaises(ValueError):
+                validate_desc_rows(broken, bounds=True, holds=True)
+        rows[1] = {'name': 'Count', 'skipped': True, 'findings': [[False, 'insufficient reservation']]}
+        validate_desc_rows(rows, bounds=True, holds=False)
+        with self.assertRaises(ValueError):
+            validate_desc_rows(rows, bounds=True, holds=True)
+
+    def test_descendant_holds_requires_complete_artifact_but_inconclusive_retains_wrong_error(self):
+        for case, artifact, bounds in [('Q-DESC-CLASSES', 'desc-classes.json', False), ('Q-DESC-BOUNDS', 'desc-bounds.json', True)]:
+            result = dict(self.result, case=case, verdict='assumption_holds')
+            self.write_json(f'{case}.json', result)
+            self.assertNotEqual(self.check().returncode, 0)
+            self.write_json('Q-SMOKE.json', self.result)
+            self.write_json('verdicts.json', [self.result])
+            self.write_json(f'{case}.json', result)
+            rows = self.desc_rows(bounds)
+            self.write_json(artifact, rows)
+            self.assertEqual(self.check().returncode, 0)
+            result['verdict'] = 'inconclusive'
+            rows[0]['reads'][0]['adapter_result'] = 'Err(Unknown)'
+            rows[0]['findings'] = [[False, 'wrong adapter error']]
+            self.write_json(f'{case}.json', result)
+            self.write_json(artifact, rows)
+            self.assertEqual(self.check().returncode, 0)
+            (self.root / f'{case}.json').unlink()
+
+    def test_r8_mutation_sites_are_unique_and_targets_exist_without_running_driver(self):
+        import runpy
+        mutants = runpy.run_path(str(REPO / 'crates/scupper-mac/tests/r8_mutations.py'))['R8_MUTANTS']
+        self.assertGreaterEqual(len(mutants), 5)
+        sources = '\n'.join(path.read_text() for path in (REPO / 'crates/scupper-mac/src').rglob('*.rs'))
+        for name, path, before, after, test in mutants:
+            self.assertEqual(path.read_text().count(before), 1, name)
+            self.assertNotEqual(before, after)
+            self.assertIn('fn ' + test.split('::')[-1] + '(', sources)
+
     def write_json(self, name, value):
         (self.root / name).write_text(json.dumps(value))
 
     def check(self, *arguments, env=None):
-        return subprocess.run([sys.executable, str(CHECKER), str(self.root), *arguments],
+        return subprocess.run([sys.executable, "-B", str(CHECKER), str(self.root), *arguments],
                               capture_output=True, text=True, env=env, check=False)
 
     def test_flush_selectors_use_retaining_measurement_loop(self):
@@ -208,7 +361,7 @@ class ArtifactTests(unittest.TestCase):
         self.assertIn("cleanup_length_sample", io)
         self.assertNotIn("cleanup_measurement(", io)
         resources = (REPO / "crates/scupper-mac/src/qual/resources.rs").read_text()
-        helper = resources[resources.index("pub(super) fn cleanup_length_sample("):resources.index("pub(super) fn anchor_read(")]
+        helper = resources[resources.index("pub(super) fn cleanup_length_sample("):resources.index("pub(super) fn control_read(")]
         self.assertIn("cleanup_sample(", helper)
         self.assertIn("sample_classes_absent(self.io.out, path, self.io.deadline, own_child)", helper)
         self.assertNotIn("pfanchor::read", helper)

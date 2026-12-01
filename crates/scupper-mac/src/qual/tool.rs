@@ -1150,7 +1150,7 @@ pub(super) fn launch_job(out: &Path, mode: &str, keep_alive: bool) -> Result<(St
     let until = Instant::now()
         + Duration::from_secs(match mode {
             "pf" => 23 * 60,
-            "contracts" => 15 * 60,
+            "contracts" => 21 * 60,
             "pf-x" | "pf-x-stale" => 5 * 60,
             _ => 45,
         });

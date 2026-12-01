@@ -321,6 +321,14 @@ pub(super) fn undo(
                         if !seen.insert(e.path.clone()) {
                             continue;
                         }
+                        if super::super::desc_controls::fixture_path(&e.path) {
+                            if let Err(error) =
+                                super::desc_controls::cleanup(out, &e.path, deadline)
+                            {
+                                failures.push(format!("control subtree restore: {error}"));
+                            }
+                            continue;
+                        }
                         if !matches!(
                             e.path.as_str(),
                             "scupper-qual/scupper"
@@ -632,7 +640,16 @@ pub(super) fn complete_from_snapshot(
     let mut verified = Vec::new();
     for (index, entry) in pending {
         let absent = match entry.kind.as_str() {
-            "anchor" => snapshot_quiescent && empty_anchor_names.contains(&entry.path),
+            "anchor" | "r8-namespace" => {
+                snapshot_quiescent && empty_anchor_names.contains(&entry.path)
+            }
+            "r8-target" => {
+                snapshot_quiescent
+                    && super::super::desc_controls::fixture_path(&entry.path)
+                    && empty_anchor_names.iter().any(|root| {
+                        root.split('/').count() == 2 && entry.path.starts_with(&format!("{root}/"))
+                    })
+            }
             "anchor-target" => {
                 snapshot_quiescent
                     && super::super::desc_inventory::target_path(&entry.path)
@@ -807,6 +824,7 @@ struct AnchorInventory<'a> {
     measurement_descendants: bool,
     descendant_paths: std::collections::BTreeSet<String>,
     last_read: String,
+    captures: Vec<super::super::Evidence>,
 }
 impl<'a> AnchorInventory<'a> {
     fn new(out: &'a Path, deadline: Instant, path: &str) -> Self {
@@ -814,9 +832,11 @@ impl<'a> AnchorInventory<'a> {
             out,
             deadline,
             measurement_descendants: path == "scupper-qual/children"
-                || path.starts_with("scupper-qual/children/"),
+                || path.starts_with("scupper-qual/children/")
+                || super::super::desc_controls::fixture_path(path),
             descendant_paths: std::collections::BTreeSet::default(),
             last_read: String::new(),
+            captures: Vec::new(),
         }
     }
 }
@@ -851,6 +871,7 @@ impl crate::decode::pfanchor::Commands for AnchorInventory<'_> {
             &evidence,
         )
         .map_err(|_| crate::platform::SysError::Unknown)?;
+        self.captures.push(evidence.clone());
         if evidence.timed_out || evidence.truncated {
             return Err(crate::platform::SysError::Unknown);
         }
@@ -1112,6 +1133,28 @@ pub(super) fn cleanup_length_sample(
     .map_err(Into::into)
 }
 
+/// The production read path with the existing measurement recursion mode.
+pub(super) fn control_read(
+    out: &Path,
+    root: &str,
+    deadline: Instant,
+    after_steps: Option<usize>,
+) -> (
+    std::result::Result<Option<String>, crate::platform::SysError>,
+    Value,
+) {
+    let mut io = super::super::desc_controls::StepBudget {
+        inner: AnchorInventory::new(out, deadline, root),
+        limit: after_steps,
+        successful: 0,
+    };
+    let result = crate::decode::pfanchor::AnchorPath::new(root)
+        .and_then(|path| crate::decode::pfanchor::read(&mut io, &path));
+    let evidence = json!({"root":root,"recursive":io.inner.measurement_descendants,
+        "calls":io.inner.captures,"successful_steps":io.successful,"injected_after":after_steps,
+        "adapter_result":format!("{result:?}")});
+    (result, evidence)
+}
 pub(super) fn anchor_read(
     out: &Path,
     path: &str,
@@ -1126,6 +1169,7 @@ pub(super) fn anchor_read(
 /// Names allowed to persist in post-state inventories, only after complete
 /// configuration reads. Parent namespaces created by a journaled child need
 /// empty classes too; new siblings are still detected by the full inventory.
+#[allow(clippy::too_many_lines)] // Verify adapter roots, isolated proof roots and their namespaces together.
 pub(super) fn restored_anchor_names(
     out: &Path,
     before: &Snapshot,
@@ -1139,6 +1183,14 @@ pub(super) fn restored_anchor_names(
     let mut reads = super::recovery::read_anchors(
         paths,
         |name| -> std::result::Result<Option<Vec<String>>, super::recovery::AnchorReadError> {
+            if super::super::desc_controls::fixture_path(name) {
+                return super::desc_controls::configuration_absent(out, name, deadline)
+                    .map(Some)
+                    .map_err(|error| super::recovery::AnchorReadError {
+                        error: crate::platform::SysError::Unknown,
+                        detail: error.to_string(),
+                    });
+            }
             let mut io = AnchorInventory::new(out, deadline, name);
             let path = crate::decode::pfanchor::AnchorPath::new(name)?;
             if crate::decode::pfanchor::read(&mut io, &path)
@@ -1207,6 +1259,32 @@ pub(super) fn restored_anchor_names(
                     .inconclusive
                     .push(format!("anchor parent read incomplete: {parent}: {error}"));
             }
+        }
+    }
+    let control_roots = entries(out)?
+        .into_iter()
+        .filter(|entry| {
+            entry.kind == "anchor" && super::super::desc_controls::fixture_path(&entry.path)
+        })
+        .map(|entry| entry.path)
+        .collect::<std::collections::BTreeSet<_>>();
+    for parent in entries(out)?
+        .into_iter()
+        .filter(|entry| entry.kind == "r8-namespace")
+        .map(|entry| entry.path)
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        if !super::super::desc_controls::fixture_path(&format!("{parent}/a0")) {
+            reads
+                .inconclusive
+                .push("invalid control namespace journal".into());
+            continue;
+        }
+        match super::desc_controls::namespace_absent(out, &parent, &control_roots, deadline) {
+            Ok(()) => reads.empty_names.push(parent),
+            Err(error) => reads
+                .inconclusive
+                .push(format!("control namespace: {error}")),
         }
     }
     write_json(

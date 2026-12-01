@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 import sys
 
+from desc_artifacts import validate_desc_rows
+
 root = Path(sys.argv[1])
 
 ASSIGNMENT = re.compile(r"(?:private_key|preshared_key)=", re.I)
@@ -184,6 +186,19 @@ else:
                     identity_errors.append("executed wireguard-go hash differs from stage")
         except (OSError, ValueError, KeyError, TypeError) as error:
             identity_errors.append(f"invalid capability identity evidence: {error}")
+    for case, artifact, bounds in [("Q-DESC-CLASSES", "desc-classes.json", False),
+                                    ("Q-DESC-BOUNDS", "desc-bounds.json", True)]:
+        case_path = root / f"{case}.json"
+        if case_path.exists():
+            try:
+                verdict = json.loads(case_path.read_text())["verdict"]
+                evidence = root / artifact
+                if verdict == "assumption_holds" or evidence.exists():
+                    validate_desc_rows(json.loads(evidence.read_text()), bounds=bounds,
+                                       holds=verdict == "assumption_holds")
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                identity_errors.append(f"{case}: invalid descendant evidence: {error}")
+
     if identity_errors:
         # Always-upload must never publish a stale verdict as valid evidence.
         for path in [*root.glob("Q-*.json"), root / "verdicts.json"]:

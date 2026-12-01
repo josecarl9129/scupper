@@ -311,11 +311,11 @@ Every pf case JSON includes elapsed_ms. Q-REFS resets on exit; incomplete
 injection writers defer reset to the journaled group restore.
 
 
-R7 uses the `contracts` group on both runners, with a 16-minute run step,
-15-minute launchd worker budget, and 1500-second independent dead-man. Its
+The `contracts` group runs on both runners, with a 22-minute run step,
+21-minute launchd worker budget, and 1680-second independent dead-man. Its
 40-minute job reserves setup and final restoration time. It runs Q-ANCHOR,
 Q-CONTRACTS (core and anchor verdicts separately), Q-E2E, Q-FLUSH and then
-Q-DESCENDANTS. All cases use the root-owned harness covered by complete built/staged hash manifests;
+Q-DESCENDANTS, Q-DESC-CLASSES and Q-DESC-BOUNDS. All cases use the root-owned harness covered by complete built/staged hash manifests;
 `contract-copy-identities.json` binds the scratch executable to staged wireguard-go.
 
 CI 45355500636 pass-1 evidence is reviewed for 24H232 and 25G332. Both builds
@@ -357,7 +357,7 @@ flushes only the owned path's rules, nat, Tables and dummynet, and succeeds only
 after a complete final `None`. An incomplete or foreign first read cannot take
 the shortcut. It never flushes descendant paths; a nonempty descendant makes
 removal fail. Leave removes configuration, without reclaiming the namespace or
-asserting runtime-state absence. The owner accepts fix 2's ClearIntent change:
+asserting runtime-state absence. ClearIntent requires strict configuration absence:
 only `None` clears; even a nonconforming adapter's `Some("")` or `Some(" \n")`
 must refuse to clear. All other engine absence branches retain their behavior.
 
@@ -460,8 +460,8 @@ both native descendant coverage flags remain false.
 The supplied pass-2 25G332 facts are pinned in `goldens/25G332/pass2-facts.json`.
 Each build's `measurement-review.json` reviews its exact UDP state golden and the
 full underscore and one-line anonymous inline rejection command/stdin/rc/stdout/
-stderr rows. The 24H232 pin uses CI 45397408312 attempt 2 supplied in the fix 6
-brief; the rejection rows are byte-identical across both builds. Pass-3 multiline
+stderr rows. The 24H232 pin uses the supplied CI 45397408312 attempt 2
+evidence; the rejection rows are byte-identical across both builds. Pass-3 multiline
 acceptance and residue are reviewed measurements, not rejection rows. Exact reviewed parser rejections are
 complete measurements when the remaining inventory/flush evidence completes.
 Other failed fixture command rows remain Inconclusive.
@@ -655,3 +655,60 @@ Every failed attempt is retained in the core verdict detail. Complete own record
 field. Kill confirmation retries every Incomplete, including own-pid and unnamed
 failures, until its original overall deadline. Image-transition traces include
 listed and re-looked-up `(name, ppid, pgid)`.
+
+`Q-DESC-CLASSES` exercises table objects with addresses, persistent tables with
+zero addresses, dummynet, nat and rdr through the recursive descendant absence
+measurement. Each mandatory class runs directly and below an empty intermediate
+anchor. The mixed control removes either class separately before removing both;
+the doubled path is interpreted literally. An anonymous inline translation is optional:
+only a complete nonzero setup exit is a refusal measurement. A refused mandatory
+setup or an unrelated adapter error makes the case inconclusive. Observed absence
+with verified content is a contract violation and takes precedence over environment
+failures elsewhere.
+
+`Q-DESC-BOUNDS` records depth eight/nine, total anchor counts 64/65/66 and a budget
+injected after eight successful adapter calls, including reads of a descendant.
+The read anchor is depth zero and counts as the first anchor. The ordinary case
+deadline is never credited as injected exhaustion. For the two-component owned
+anchor `com.apple/scupper`, the ten-component inventory grammar is the effective
+depth bound: depth eight reads absent, while the depth-nine child's eleven-component
+name is rejected before the recursion guard. The guard remains defence in depth.
+The Depth row requires exactly `Err(Unknown)` at its first-rejected read, together
+with the actual failing `-sA` call at depth eight and its raw eleven-component child
+output. This grammar rejection counts as the depth proof. Other errors are
+inconclusive; reading absent at depth nine is a violation. Unit tests cover both
+the effective grammar bound and the isolated recursion guard.
+
+Both cases have separate three-minute budgets. The boundary samples reserve their
+own observation and cleanup budgets: Depth 15 + 10 seconds, Count 100 + 30 seconds,
+and Budget 15 + 10 seconds. Each complete reservation is checked against the
+remaining case budget before any fixture setup; insufficient capacity skips that
+sample as inconclusive. The class campaign retains its 150-second observation
+window and separate 30-second cleanup reserve. These are bounded allowances;
+runner measurements must establish whether they suffice. Short run-unique fixture
+anchors share a dedicated namespace;
+every path is checked against the 63-byte loader limit and journaled before
+mutation. Cleanup has an independent deadline, attempts every recorded path and
+verifies all classes, allowing retained empty child listings. A failed census or
+token recheck still triggers best-effort flushes or parent reloads for all journaled
+paths inside the subtree, while recording cleanup as incomplete. Anonymous children
+are replaced by reloading their parent; a parent flush alone does not establish
+absence. Restoration checks the isolated beyond-bound fixtures class by class,
+with an independent bounded census, because their empty names may outlive the
+experiment. This does not grant a production absence decision.
+
+The per-control `desc-classes-*.json` and `desc-bounds-*.json` records contain the
+fixture path, class, depth, exact calls with raw exit/stdout/stderr, adapter results,
+cleanup results and measured setup, traversal and cleanup durations in
+`phase_durations_ms`. Setup includes freshness and fixture transitions; traversal
+sums the recursive read durations. Separate `restore-timing-*.json` records measure
+total restore cost, cleanup with snapshot, verification, the shared budget and
+remaining time. These measurements do not assert that the 240-second cap suffices
+on a runner. Their aggregate control files are
+`desc-classes.json` and `desc-bounds.json`. The two production descendant review
+flags remain false. These cases exercise the shared recursive read through the
+qualification IO adapter; production IO inventory completeness is covered separately
+by the R7 evidence.
+
+Foreign writers are assumed quiescent during Leave. Enumeration is not a
+snapshot; repeated scans only mitigate concurrent changes.

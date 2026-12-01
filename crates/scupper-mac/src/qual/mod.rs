@@ -11,6 +11,8 @@ mod base_check;
 #[cfg(any(target_os = "macos", test))]
 mod child_stage;
 #[cfg(any(target_os = "macos", test))]
+mod desc_controls;
+#[cfg(any(target_os = "macos", test))]
 mod desc_inventory;
 #[cfg(any(target_os = "macos", test))]
 mod descendant_measure;

@@ -341,6 +341,8 @@ pub trait Commands {
     fn call(&mut self, op: Operation, args: &[&str], input: &[u8]) -> Result<Text, SysError>;
 }
 /// Independent read using the parent inventory and corroborating rules read.
+/// Foreign writers are assumed quiescent during Leave. Enumeration is not a
+/// snapshot; repeated scans only mitigate concurrent changes.
 ///
 /// # Errors
 /// Any incomplete or inconsistent result, including foreign content.
@@ -401,6 +403,8 @@ fn empty_classes(
     }
     for child in children {
         *count += 1;
+        // For two-component owned paths, the ten-component inventory grammar
+        // is the effective depth bound; this guard remains defence in depth.
         if depth >= 8 || *count > 64 {
             return Err(SysError::Failed("descendant bound exceeded"));
         }

@@ -842,3 +842,19 @@ fn underscore_refusal_literal_matches_both_reviewed_rows() {
         }
     }
 }
+
+#[test]
+fn owned_two_component_depth_is_limited_by_inventory_grammar() {
+    assert_eq!(path().as_str().split('/').count(), 2);
+    let mut accepted = tree(true, 8);
+    assert_eq!(read(&mut accepted, &path()), Ok(None));
+    let mut rejected = tree(true, 9);
+    assert_eq!(read(&mut rejected, &path()), Err(SysError::Unknown));
+    let last = rejected.calls.last().unwrap();
+    assert_eq!(last[2], "-sA");
+    assert_eq!(last[1].split('/').count(), 10);
+    assert_eq!(
+        inventory(&format!("  {}/child\n", last[1])),
+        Err(SysError::Unknown)
+    );
+}

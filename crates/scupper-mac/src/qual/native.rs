@@ -43,6 +43,8 @@ fn restore_service(out: &Path) -> String {
 mod base;
 #[path = "contracts.rs"]
 mod contracts;
+#[path = "desc_controls_native.rs"]
+mod desc_controls;
 #[path = "pf.rs"]
 mod pf;
 #[path = "resources.rs"]
@@ -804,6 +806,10 @@ fn probe_scopes(out: &Path) -> Result<Vec<(&'static str, PathBuf)>> {
 
 #[allow(clippy::too_many_lines)] // Preserve stop, post-state read and completion-fence ordering together.
 fn restore(out: &Path, deadline: Instant) -> Result<Restore> {
+    let restore_start = Instant::now();
+    let restore_budget_ms = deadline
+        .saturating_duration_since(restore_start)
+        .as_millis();
     let before: Snapshot = read_json(&out.join("preflight.json"))?;
     let mut actions = Vec::new();
     let mut violations = Vec::new();
@@ -903,6 +909,8 @@ fn restore(out: &Path, deadline: Instant) -> Result<Restore> {
         },
         || snapshot(out, &unique("post"), deadline),
     );
+    let cleanup_and_snapshot_ms = restore_start.elapsed().as_millis();
+    let verification_start = Instant::now();
     let snapshot_quiescent = recovery::snapshot_can_complete(cleanup.as_ref())
         && violations.is_empty()
         && inconclusive.is_empty();
@@ -958,6 +966,17 @@ fn restore(out: &Path, deadline: Instant) -> Result<Restore> {
     };
     write_json(out, &format!("{}.json", unique("restore")), &result)?;
     write_json(out, "restored.json", &result)?;
+    write_json(
+        out,
+        &format!("{}.json", unique("restore-timing")),
+        &json!({
+            "phase_durations_ms":{"restore":restore_start.elapsed().as_millis(),
+                "cleanup_and_snapshot":cleanup_and_snapshot_ms,
+                "verification":verification_start.elapsed().as_millis()},
+            "budget_ms":restore_budget_ms,
+            "remaining_ms":deadline.saturating_duration_since(Instant::now()).as_millis()
+        }),
+    )?;
     Ok(result)
 }
 
