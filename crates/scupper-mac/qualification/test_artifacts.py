@@ -45,14 +45,23 @@ class ArtifactTests(unittest.TestCase):
     def test_descendant_cases_have_independent_manifest_budgets_and_json(self):
         manifest = json.loads((REPO / "crates/scupper-mac/qualification/manifest.json").read_text())
         cases = {case["id"]: case for case in manifest["cases"]}
-        for case in ["Q-DESC-CLASSES", "Q-DESC-BOUNDS"]:
+        for case in ["Q-DESC-CLASSES", "Q-DESC-COUNT"]:
             self.assertEqual(cases[case]["budget_minutes"], 3)
             self.assertEqual(cases[case]["group"], "contracts")
             self.assertEqual(cases[case]["supported_assumptions"], [])
+        self.assertEqual(cases["Q-DESC-BOUNDS"]["budget_minutes"], 1)
+        self.assertEqual(cases["Q-DESC-BOUNDS"]["minimum_iterations"], 2)
+        self.assertEqual(cases["Q-DESC-COUNT"]["minimum_iterations"], 1)
+        self.assertEqual(cases["Q-DESC-COUNT"]["supported_assumptions"], [])
         self.assertEqual(cases["Q-DESCENDANTS"]["budget_minutes"], 3)
         worker = (REPO / "crates/scupper-mac/src/qual/contracts.rs").read_text()
         self.assertIn('("Q-DESC-CLASSES", super::desc_controls::classes)', worker)
         self.assertIn('("Q-DESC-BOUNDS", super::desc_controls::bounds)', worker)
+        self.assertIn('("Q-DESC-COUNT", super::desc_controls::count)', worker)
+        native = (REPO / "crates/scupper-mac/src/qual/desc_controls_native.rs").read_text()
+        campaign = native.split("fn campaign(", 1)[1].split("pub(super) fn classes(", 1)[0]
+        self.assertLess(campaign.index("controls::reserve_bound_sample("), campaign.index("controls::fixture_root("))
+        self.assertLess(campaign.index("controls::reserve_bound_sample("), campaign.index("fresh(&session"))
 
     def qualification_step(self, name):
         workflow = (REPO / ".github/workflows/ci.yml").read_text()
@@ -139,18 +148,17 @@ exit 1
         self.assertLess(wait.index("report_progress(out, &mut progress)?"), wait.index("if record.exists()"))
         self.assertIn('println!("{line}")', tool.split("fn report_progress(", 1)[1].split("pub(super) fn launch_job(", 1)[0])
 
-    def desc_rows(self, bounds=False):
+    def desc_rows(self, bounds=False, count=False):
         from desc_artifacts import FOREIGN, BOUND, BUDGET
         import copy
-        names = (["Depth", "Count", "Budget"] if bounds else
+        names = (["Count"] if count else ["Depth", "Budget"] if bounds else
                  [f"{kind}-{level}" for level in ["child", "grandchild"]
                   for kind in ["table-addresses", "table-zero", "dummynet", "nat", "rdr"]]
                  + ["mixed", "doubled", "anonymous-nat"])
         rows = []
         for name in names:
             phases = ([('last-accepted', 'Ok(None)'), ('injected-budget', BUDGET), ('uninjected-counterpart', 'Ok(None)')]
-                      if name == 'Budget' else [('last-accepted', 'Ok(None)'), ('first-rejected', 'Err(Unknown)' if name == 'Depth' else BOUND)]
-                      + ([('beyond-bound', BOUND)] if name == 'Count' else [])) if bounds else (
+                      if name == 'Budget' else [('last-accepted', 'Ok(None)'), ('first-rejected', 'Err(Unknown)' if name == 'Depth' else BOUND)]) if bounds or count else (
                      [('populated', FOREIGN)] + ([('translation-removed', FOREIGN), ('table-removed', FOREIGN)] if name == 'mixed' else [])
                      + [('empty-counterpart', 'Ok(None)')])
             calls = [dict(command=['/sbin/pfctl', '-a', 'sq80000/a0/c', flag], stdin=None,
@@ -168,7 +176,7 @@ exit 1
                              successful_steps=8 if read['phase'] == 'injected-budget' else 10,
                              injected_after=8 if read['phase'] == 'injected-budget' else None) for read in reads],
                              findings=[], duration_ms=10, phase_durations_ms={'setup': 1, 'traversal': 1, 'cleanup': 1}, cleanup={'Ok': {'configuration_absent': True}}))
-            if bounds:
+            if bounds or count:
                 rows[-1]['fixture_path'] = 'sq80000/a0'
             if name == 'Depth':
                 proof = dict(calls[0], command=['/sbin/pfctl', '-a', 'sq80000/a0/a/b/c/d/e/f/g/h', '-sA'],
@@ -180,14 +188,14 @@ exit 1
     def test_descendant_artifacts_preserve_calls_errors_empty_pairs_and_durations(self):
         from desc_artifacts import validate_desc_rows
         import copy
-        for bounds in [False, True]:
-            rows = self.desc_rows(bounds)
-            validate_desc_rows(rows, bounds=bounds, holds=True)
+        for bounds, count in [(False, False), (True, False), (True, True)]:
+            rows = self.desc_rows(bounds, count=count)
+            validate_desc_rows(rows, bounds=bounds, holds=True, count=count)
             for field in ['fixture_path', 'class', 'depth', 'calls', 'reads', 'adapter_reads', 'fresh_calls', 'duration_ms']:
                 broken = copy.deepcopy(rows)
                 del broken[0][field]
                 with self.assertRaises(ValueError):
-                    validate_desc_rows(broken, bounds=bounds, holds=True)
+                    validate_desc_rows(broken, bounds=bounds, holds=True, count=count)
             for mutation in [lambda row: row['reads'][0].update(adapter_result='Err(Unknown)'),
                              lambda row: row.update(cleanup={'Err': 'cleanup failed'}),
                              lambda row: row['adapter_reads'][0].update(recursive=False),
@@ -196,11 +204,49 @@ exit 1
                 broken = copy.deepcopy(rows)
                 mutation(broken[0])
                 with self.assertRaises(ValueError):
-                    validate_desc_rows(broken, bounds=bounds, holds=True)
+                    validate_desc_rows(broken, bounds=bounds, holds=True, count=count)
         rows = self.desc_rows(True)
-        rows[2]['adapter_reads'][1]['successful_steps'] = 0
+        rows[1]['adapter_reads'][1]['successful_steps'] = 0
         with self.assertRaises(ValueError):
             validate_desc_rows(rows, bounds=True, holds=True)
+
+    def test_count_requires_exactly_the_64_and_65_boundary_reads(self):
+        import copy
+        from desc_artifacts import BOUND, validate_desc_rows
+        rows = self.desc_rows(count=True)
+        self.assertEqual([read['phase'] for read in rows[0]['reads']], ['last-accepted', 'first-rejected'])
+        self.assertEqual(rows[0]['reads'][1]['adapter_result'], BOUND)
+        validate_desc_rows(rows, count=True, holds=True)
+        for change in ['missing', 'unknown', 'absent', 'extra']:
+            broken = copy.deepcopy(rows)
+            row = broken[0]
+            if change == 'missing':
+                row['reads'].pop()
+                row['adapter_reads'].pop()
+            elif change == 'extra':
+                row['reads'].append(dict(row['reads'][1], phase='beyond-bound'))
+                row['adapter_reads'].append(copy.deepcopy(row['adapter_reads'][1]))
+            else:
+                outcome = 'Err(Unknown)' if change == 'unknown' else 'Ok(None)'
+                row['reads'][1].update(adapter_result=outcome, expected=outcome)
+                row['adapter_reads'][1]['adapter_result'] = outcome
+            with self.assertRaisesRegex(ValueError, 'boundary outcomes incomplete'):
+                validate_desc_rows(broken, count=True, holds=True)
+        skipped = [{'name': 'Count', 'skipped': True, 'findings': [[False, 'insufficient reservation']]}]
+        validate_desc_rows(skipped, count=True, holds=False)
+        with self.assertRaises(ValueError):
+            validate_desc_rows(skipped, count=True, holds=True)
+
+    def test_count_checker_rejects_missing_65_bound_read(self):
+        result = dict(self.result, case='Q-DESC-COUNT')
+        self.write_json('Q-DESC-COUNT.json', result)
+        rows = self.desc_rows(count=True)
+        rows[0]['reads'].pop()
+        rows[0]['adapter_reads'].pop()
+        self.write_json('desc-count.json', rows)
+        checked = self.check()
+        self.assertNotEqual(checked.returncode, 0)
+        self.assertIn('Q-DESC-COUNT: invalid descendant evidence: descendant boundary outcomes incomplete', checked.stderr)
 
     def test_descendant_raw_controls_reject_wrong_paths_markers_and_cardinality(self):
         import copy
@@ -243,20 +289,20 @@ exit 1
             broken[0]['reads'][1]['grammar_rejection_call'][field] = value
             with self.assertRaises(ValueError):
                 validate_desc_rows(broken, bounds=True, holds=True)
-        rows[1] = {'name': 'Count', 'skipped': True, 'findings': [[False, 'insufficient reservation']]}
+        rows[1] = {'name': 'Budget', 'skipped': True, 'findings': [[False, 'insufficient reservation']]}
         validate_desc_rows(rows, bounds=True, holds=False)
         with self.assertRaises(ValueError):
             validate_desc_rows(rows, bounds=True, holds=True)
 
     def test_descendant_holds_requires_complete_artifact_but_inconclusive_retains_wrong_error(self):
-        for case, artifact, bounds in [('Q-DESC-CLASSES', 'desc-classes.json', False), ('Q-DESC-BOUNDS', 'desc-bounds.json', True)]:
+        for case, artifact, bounds in [('Q-DESC-CLASSES', 'desc-classes.json', False), ('Q-DESC-BOUNDS', 'desc-bounds.json', True), ('Q-DESC-COUNT', 'desc-count.json', True)]:
             result = dict(self.result, case=case, verdict='assumption_holds')
             self.write_json(f'{case}.json', result)
             self.assertNotEqual(self.check().returncode, 0)
             self.write_json('Q-SMOKE.json', self.result)
             self.write_json('verdicts.json', [self.result])
             self.write_json(f'{case}.json', result)
-            rows = self.desc_rows(bounds)
+            rows = self.desc_rows(bounds, count=case == 'Q-DESC-COUNT')
             self.write_json(artifact, rows)
             self.assertEqual(self.check().returncode, 0)
             result['verdict'] = 'inconclusive'

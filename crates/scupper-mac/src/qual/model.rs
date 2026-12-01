@@ -226,7 +226,7 @@ mod tests {
         assert!(manifest.budgets_fit());
         assert_eq!(manifest.cell_budget_minutes - manifest.overhead_minutes, 18);
         assert_eq!(MAX_FINAL_RESTORE_SECONDS, 240);
-        assert_eq!(manifest.cases.len(), 32);
+        assert_eq!(manifest.cases.len(), 33);
         let tools: Vec<_> = manifest
             .cases
             .iter()
@@ -480,7 +480,17 @@ mod tests {
             "matrix.group == 'contracts' && {} ||",
             budget.cell_budget_minutes
         )));
-        assert_eq!(run, 22 * 60);
+        assert_eq!(run, 23 * 60);
+        assert_eq!(cases, 21 * 60);
+        for (id, minutes, iterations) in [("Q-DESC-BOUNDS", 1, 2), ("Q-DESC-COUNT", 3, 1)] {
+            let case = manifest
+                .cases
+                .iter()
+                .find(|case| case.id == id)
+                .ok_or("descendant case")?;
+            assert_eq!(case.budget_minutes, minutes);
+            assert_eq!(case.minimum_iterations, iterations);
+        }
         let step_minutes = |name: &str| -> Result<u64, Box<dyn std::error::Error>> {
             Ok(workflow
                 .split(&format!("- name: {name}"))
@@ -504,9 +514,9 @@ mod tests {
             u64::from(budget.cell_budget_minutes) * 60
         );
         assert!(restore * 60 > 2 * MAX_FINAL_RESTORE_SECONDS);
-        assert!(include_str!("tool.rs").contains("\"contracts\" => 21 * 60"));
+        assert!(include_str!("tool.rs").contains("\"contracts\" => 22 * 60"));
         assert!(
-            cases + 60 <= 21 * 60,
+            cases + 60 <= 22 * 60,
             "case budgets and worker completion margin"
         );
         assert!(after > run + MAX_FINAL_RESTORE_SECONDS + 60);

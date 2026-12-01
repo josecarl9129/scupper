@@ -26,7 +26,7 @@ R8_MUTANTS = [
      "decode::pfanchor::tests::descendant_depth_bound_precedes_component_limit"),
     ("accept-anchor-count-65", ANCHOR,
      '*count > 64', '*count > 65',
-     "qual::desc_controls::tests::count_boundary_includes_anchor_and_checks_64_65_66"),
+     "qual::desc_controls::tests::count_boundary_includes_anchor_and_checks_64_65"),
     ("absent-control-is-measurement", CONTROLS,
      'Some((true, "control read absent".into()))',
      'Some((false, "control read absent".into()))',

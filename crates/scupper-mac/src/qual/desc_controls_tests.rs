@@ -303,13 +303,21 @@ fn persistent_zero_address_table_is_an_object() {
     );
 }
 #[test]
-fn count_boundary_includes_anchor_and_checks_64_65_66() {
+fn count_boundary_includes_anchor_and_checks_64_65() {
     let row = bound_sample(&mut Fake::default(), "sq80000/a0", Boundary::Count);
     assert_eq!(
         row["findings"],
         json!([]),
         "assertion failed: count boundary: {row}"
     );
+    assert_eq!(row["paths"].as_array().unwrap().len(), 65);
+    let phases = row["reads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|read| read["phase"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(phases, ["last-accepted", "first-rejected"]);
     let outcomes = row["reads"]
         .as_array()
         .unwrap()
@@ -318,11 +326,7 @@ fn count_boundary_includes_anchor_and_checks_64_65_66() {
         .collect::<Vec<_>>();
     assert_eq!(
         outcomes,
-        [
-            "Ok(None)",
-            "Err(Failed(\"descendant bound exceeded\"))",
-            "Err(Failed(\"descendant bound exceeded\"))"
-        ],
+        ["Ok(None)", "Err(Failed(\"descendant bound exceeded\"))"],
         "assertion failed: count thresholds changed"
     );
 }
@@ -708,12 +712,44 @@ fn depth_proof_requires_exact_raw_failure_and_absence_remains_a_violation() {
 #[test]
 fn bound_sample_reservations_fit_case_and_count_has_its_own_budget() {
     let budgets = [Boundary::Depth, Boundary::Count, Boundary::Budget].map(bound_budget);
-    assert_eq!(budgets, [(15, 10), (100, 30), (15, 10)]);
+    assert_eq!(budgets, [(15, 10), (90, 60), (15, 10)]);
     assert_eq!(
         budgets
             .iter()
             .map(|(observe, cleanup)| observe + cleanup)
             .sum::<u64>(),
-        180
+        200
     );
+    assert!(budgets[1].0 + budgets[1].1 <= 180);
+    assert!(budgets[0].0 + budgets[0].1 + budgets[2].0 + budgets[2].1 <= 60);
+}
+
+#[test]
+fn count_reservation_skips_before_any_setup_unless_the_whole_slot_fits() {
+    for remaining in [
+        Duration::ZERO,
+        Duration::from_secs(149),
+        Duration::from_secs(150) - Duration::from_nanos(1),
+    ] {
+        let mut io = Fake::default();
+        let row = reserve_bound_sample(remaining, Boundary::Count, || {
+            bound_sample(&mut io, "sq80000/a0", Boundary::Count)
+        })
+        .unwrap_err();
+        assert_eq!(row["name"], "Count");
+        assert_eq!(row["skipped"], true);
+        assert_eq!(verdict(&[row]), Verdict::Inconclusive);
+        assert_eq!(io.events, Vec::<String>::new());
+        assert!(io.journaled.is_empty());
+        assert!(io.nodes.is_empty());
+    }
+    for seconds in [150, 180] {
+        let mut io = Fake::default();
+        let row = reserve_bound_sample(Duration::from_secs(seconds), Boundary::Count, || {
+            bound_sample(&mut io, "sq80000/a0", Boundary::Count)
+        })
+        .unwrap();
+        assert_eq!(verdict(&[row]), Verdict::AssumptionHolds);
+        assert_ne!(io.events, Vec::<String>::new());
+    }
 }

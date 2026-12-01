@@ -110,7 +110,7 @@ impl Io for Session<'_> {
 }
 
 /// Kernel enumeration is confined to the exact journaled fixture subtree. Its
-/// larger recovery cap permits retained empty names from beyond-bound proofs.
+/// larger recovery cap permits retained empty names from boundary proofs.
 fn census(root: &str) -> Result<Vec<String>> {
     let mut pending = vec![root.to_owned()];
     let mut seen = BTreeSet::new();
@@ -244,39 +244,52 @@ fn fresh(session: &Session<'_>, calls: &mut Vec<Evidence>) -> Result<()> {
 }
 
 #[allow(clippy::too_many_lines)] // Keep reservation checks before fixture setup and preserve per-sample evidence ordering.
-fn campaign(out: &Path, result: &mut CaseResult, bounds: bool) -> Result<()> {
+fn campaign(
+    out: &Path,
+    result: &mut CaseResult,
+    boundaries: &[controls::Boundary],
+    artifact: &str,
+    case_seconds: u64,
+) -> Result<()> {
+    let bounds = !boundaries.is_empty();
     let start = Instant::now();
-    let case_deadline = start + Duration::from_secs(180);
+    let case_deadline = start + Duration::from_secs(case_seconds);
     // Class observations share 150 seconds; boundary samples reserve separate slots.
     let observation_deadline = start + Duration::from_secs(150);
     let mut names = FixtureNames::new();
     let mut rows = Vec::new();
     let items = if bounds {
-        vec![None; 3]
+        vec![None; boundaries.len()]
     } else {
         controls::controls().into_iter().map(Some).collect()
     };
     for (index, control) in items.into_iter().enumerate() {
         let sample_start = Instant::now();
-        let boundary = [
-            controls::Boundary::Depth,
-            controls::Boundary::Count,
-            controls::Boundary::Budget,
-        ][index.min(2)];
+        let boundary = boundaries
+            .get(index)
+            .copied()
+            .unwrap_or(controls::Boundary::Budget);
         let (observation_seconds, cleanup_seconds) = if bounds {
             controls::bound_budget(boundary)
         } else {
             (30, 30)
         };
-        // Test the whole reservation before naming, journaling or creating fixtures.
-        if bounds
-            && case_deadline.saturating_duration_since(sample_start)
-                < Duration::from_secs(observation_seconds + cleanup_seconds)
-        {
-            rows.push(json!({"name":format!("{boundary:?}"),"skipped":true,
-                "findings":[[false,"insufficient case budget for complete sample and cleanup reserve"]]}));
-            continue;
-        }
+        // Reserve before naming, journaling, freshness checks or fixture mutation.
+        let root = if bounds {
+            match controls::reserve_bound_sample(
+                case_deadline.saturating_duration_since(sample_start),
+                boundary,
+                || controls::fixture_root(&mut names),
+            ) {
+                Ok(root) => root?,
+                Err(row) => {
+                    rows.push(row);
+                    continue;
+                }
+            }
+        } else {
+            controls::fixture_root(&mut names)?
+        };
         if !bounds && sample_start + Duration::from_secs(30) >= observation_deadline {
             break;
         }
@@ -285,20 +298,9 @@ fn campaign(out: &Path, result: &mut CaseResult, bounds: bool) -> Result<()> {
         } else {
             observation_deadline
         };
-        let root = controls::fixture_root(&mut names)?;
-        let name = control.as_ref().map_or_else(
-            || {
-                format!(
-                    "{:?}",
-                    [
-                        controls::Boundary::Depth,
-                        controls::Boundary::Count,
-                        controls::Boundary::Budget
-                    ][index]
-                )
-            },
-            |control| control.name.clone(),
-        );
+        let name = control
+            .as_ref()
+            .map_or_else(|| format!("{boundary:?}"), |control| control.name.clone());
         let mut session = Session {
             out,
             root: root.clone(),
@@ -312,15 +314,7 @@ fn campaign(out: &Path, result: &mut CaseResult, bounds: bool) -> Result<()> {
                 if let Some(control) = control {
                     controls::class_sample(&mut session, &root, &control)
                 } else {
-                    controls::bound_sample(
-                        &mut session,
-                        &root,
-                        [
-                            controls::Boundary::Depth,
-                            controls::Boundary::Count,
-                            controls::Boundary::Budget,
-                        ][index],
-                    )
+                    controls::bound_sample(&mut session, &root, boundary)
                 }
             }
             Err(error) => {
@@ -350,14 +344,7 @@ fn campaign(out: &Path, result: &mut CaseResult, bounds: bool) -> Result<()> {
             json!("freshness, setup, traversal and cleanup; excludes this row write");
         rows.push(row.clone());
         result.verdict = controls::verdict(&rows);
-        write_json(
-            out,
-            &format!(
-                "desc-{}-{index:02}.json",
-                if bounds { "bounds" } else { "classes" }
-            ),
-            &row,
-        )?;
+        write_json(out, &format!("desc-{artifact}-{index:02}.json"), &row)?;
         result.iterations += 1;
         if Instant::now() >= case_deadline {
             break;
@@ -365,7 +352,7 @@ fn campaign(out: &Path, result: &mut CaseResult, bounds: bool) -> Result<()> {
     }
     result.verdict = controls::verdict(&rows);
     let expected = if bounds {
-        3
+        boundaries.len()
     } else {
         controls::controls().len()
     };
@@ -381,18 +368,10 @@ fn campaign(out: &Path, result: &mut CaseResult, bounds: bool) -> Result<()> {
         rows.len(),
         start.elapsed().as_millis()
     );
-    write_json(
-        out,
-        if bounds {
-            "desc-bounds.json"
-        } else {
-            "desc-classes.json"
-        },
-        &rows,
-    )
+    write_json(out, &format!("desc-{artifact}.json"), &rows)
 }
 pub(super) fn classes(out: &Path, result: &mut CaseResult) -> Result<()> {
-    campaign(out, result, false).map_err(|error| {
+    campaign(out, result, &[], "classes", 180).map_err(|error| {
         if result.verdict == super::super::Verdict::ContractViolation {
             error
         } else {
@@ -401,7 +380,24 @@ pub(super) fn classes(out: &Path, result: &mut CaseResult) -> Result<()> {
     })
 }
 pub(super) fn bounds(out: &Path, result: &mut CaseResult) -> Result<()> {
-    campaign(out, result, true).map_err(|error| {
+    campaign(
+        out,
+        result,
+        &[controls::Boundary::Depth, controls::Boundary::Budget],
+        "bounds",
+        60,
+    )
+    .map_err(|error| {
+        if result.verdict == super::super::Verdict::ContractViolation {
+            error
+        } else {
+            super::environment_issue(error)
+        }
+    })
+}
+
+pub(super) fn count(out: &Path, result: &mut CaseResult) -> Result<()> {
+    campaign(out, result, &[controls::Boundary::Count], "count", 180).map_err(|error| {
         if result.verdict == super::super::Verdict::ContractViolation {
             error
         } else {

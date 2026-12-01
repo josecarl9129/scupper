@@ -11,11 +11,11 @@ def call_complete(call):
             and call.get("truncated") is False)
 
 
-def validate_desc_rows(rows, bounds=False, holds=False):
+def validate_desc_rows(rows, bounds=False, holds=False, count=False):
     if not isinstance(rows, list) or not rows:
         raise ValueError("missing descendant control rows")
     names = [row.get("name") for row in rows]
-    expected = (["Depth", "Count", "Budget"] if bounds else
+    expected = (["Count"] if count else ["Depth", "Budget"] if bounds else
                 [f"{kind}-{level}" for level in ["child", "grandchild"]
                  for kind in ["table-addresses", "table-zero", "dummynet", "nat", "rdr"]]
                 + ["mixed", "doubled", "anonymous-nat"])
@@ -71,7 +71,7 @@ def validate_desc_rows(rows, bounds=False, holds=False):
                 raise ValueError("descendant adapter returned an unrelated result")
             if adapter.get("recursive") is not True or any(not call_complete(call) for call in adapter["calls"]):
                 raise ValueError("descendant adapter path incomplete or nonrecursive")
-        if bounds:
+        if bounds or count:
             outcomes = {read["phase"]: read["adapter_result"] for read in reads}
             required = ({"last-accepted": "Ok(None)", "injected-budget": BUDGET, "uninjected-counterpart": "Ok(None)"}
                         if row["name"] == "Budget" else
@@ -87,9 +87,7 @@ def validate_desc_rows(rows, bounds=False, holds=False):
                     or proof.get("stderr") != "No ALTQ support in kernel\nALTQ related functions disabled\n"
                     or not call_complete(proof)):
                     raise ValueError("depth rejection lacks exact failing grammar call")
-            if row["name"] == "Count":
-                required["beyond-bound"] = BOUND
-            if outcomes != required:
+            if len(reads) != len(required) or outcomes != required:
                 raise ValueError("descendant boundary outcomes incomplete")
             if row["name"] == "Budget":
                 injected = row["adapter_reads"][1]

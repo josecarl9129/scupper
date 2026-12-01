@@ -186,11 +186,12 @@ fn case(out: &Path, id: &str, f: impl FnOnce(&mut CaseResult) -> Result<()>) -> 
         evidence: vec![],
     };
     let start = Instant::now();
+    let case_seconds = if id == "Q-DESC-BOUNDS" { 60 } else { 180 };
     if matches!(
         id,
-        "Q-ANCHOR" | "Q-DESCENDANTS" | "Q-DESC-CLASSES" | "Q-DESC-BOUNDS"
+        "Q-ANCHOR" | "Q-DESCENDANTS" | "Q-DESC-CLASSES" | "Q-DESC-BOUNDS" | "Q-DESC-COUNT"
     ) {
-        CASE_END.with(|limit| limit.set(Some(start + Duration::from_secs(180))));
+        CASE_END.with(|limit| limit.set(Some(start + Duration::from_secs(case_seconds))));
     }
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut result))) {
         Ok(Ok(())) => {}
@@ -218,16 +219,16 @@ fn case(out: &Path, id: &str, f: impl FnOnce(&mut CaseResult) -> Result<()>) -> 
     }
     if matches!(
         id,
-        "Q-ANCHOR" | "Q-DESCENDANTS" | "Q-DESC-CLASSES" | "Q-DESC-BOUNDS"
+        "Q-ANCHOR" | "Q-DESCENDANTS" | "Q-DESC-CLASSES" | "Q-DESC-BOUNDS" | "Q-DESC-COUNT"
     ) {
         CASE_END.with(|limit| limit.set(None));
-        if start.elapsed() >= Duration::from_secs(180)
+        if start.elapsed() >= Duration::from_secs(case_seconds)
             && result.verdict != Verdict::ContractViolation
         {
             result.verdict = Verdict::Inconclusive;
             write!(
                 &mut result.detail,
-                "; {id} stopped at its 180-second case budget"
+                "; {id} stopped at its {case_seconds}-second case budget"
             )?;
         }
     }
@@ -284,6 +285,7 @@ pub(super) fn worker(out: &Path) -> Result<()> {
         ("Q-DESCENDANTS", descendants),
         ("Q-DESC-CLASSES", super::desc_controls::classes),
         ("Q-DESC-BOUNDS", super::desc_controls::bounds),
+        ("Q-DESC-COUNT", super::desc_controls::count),
     ] {
         results.push(case(out, id, |r| operation(out, r))?);
         let mut p = platform(out, &out.join("r4-fixtures"), &child_pin()?)?;

@@ -187,7 +187,8 @@ else:
         except (OSError, ValueError, KeyError, TypeError) as error:
             identity_errors.append(f"invalid capability identity evidence: {error}")
     for case, artifact, bounds in [("Q-DESC-CLASSES", "desc-classes.json", False),
-                                    ("Q-DESC-BOUNDS", "desc-bounds.json", True)]:
+                                    ("Q-DESC-BOUNDS", "desc-bounds.json", True),
+                                    ("Q-DESC-COUNT", "desc-count.json", True)]:
         case_path = root / f"{case}.json"
         if case_path.exists():
             try:
@@ -195,7 +196,7 @@ else:
                 evidence = root / artifact
                 if verdict == "assumption_holds" or evidence.exists():
                     validate_desc_rows(json.loads(evidence.read_text()), bounds=bounds,
-                                       holds=verdict == "assumption_holds")
+                                       holds=verdict == "assumption_holds", count=case == "Q-DESC-COUNT")
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
                 identity_errors.append(f"{case}: invalid descendant evidence: {error}")
 

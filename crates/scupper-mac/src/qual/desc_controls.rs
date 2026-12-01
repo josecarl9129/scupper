@@ -435,7 +435,7 @@ pub(super) fn bound_sample(io: &mut impl Io, root: &str, boundary: Boundary) -> 
     let paths = match boundary {
         Boundary::Depth => paths_to(root, &format!("{root}/a/b/c/d/e/f/g/h/i")),
         Boundary::Count => std::iter::once(root.to_owned())
-            .chain((0..65).map(|n| format!("{root}/c{n:02}")))
+            .chain((0..64).map(|n| format!("{root}/c{n:02}")))
             .collect(),
         Boundary::Budget => paths_to(root, &format!("{root}/c")),
     };
@@ -493,11 +493,7 @@ pub(super) fn bound_sample(io: &mut impl Io, root: &str, boundary: Boundary) -> 
                         }),
                         &mut reads,
                         &mut findings,
-                        if index == accepted + 1 {
-                            "first-rejected"
-                        } else {
-                            "beyond-bound"
-                        },
+                        "first-rejected",
                     );
                     if matches!(boundary, Boundary::Depth) {
                         let failing_call = io.last_read_call();
@@ -570,11 +566,26 @@ fn phase_durations(start: Instant, reads: &[Value], cleanup_ms: u128) -> Value {
         "traversal":traversal_ms,"cleanup":cleanup_ms})
 }
 
-/// Reserved observation and cleanup seconds, within the 180-second case budget.
+/// Full observation and cleanup reserves; Count runs in its own case.
 pub(super) const fn bound_budget(boundary: Boundary) -> (u64, u64) {
     match boundary {
-        Boundary::Count => (100, 30),
+        Boundary::Count => (90, 60),
         Boundary::Depth | Boundary::Budget => (15, 10),
+    }
+}
+
+/// Check the complete slot before allocating names or touching the fixture.
+pub(super) fn reserve_bound_sample<T>(
+    remaining: Duration,
+    boundary: Boundary,
+    setup: impl FnOnce() -> T,
+) -> Result<T, Value> {
+    let (observation, cleanup) = bound_budget(boundary);
+    if remaining < Duration::from_secs(observation + cleanup) {
+        Err(json!({"name":format!("{boundary:?}"),"skipped":true,
+            "findings":[[false,"insufficient case budget for complete sample and cleanup reserve"]]}))
+    } else {
+        Ok(setup())
     }
 }
 

@@ -258,7 +258,7 @@ jobs:
         group: [smoke, base, tool, tool-mutants, store, pf, pf-x, pf-x-stale, probe, probe-hijack, contracts]
     runs-on: ${{ matrix.runner }}
     # Native mutants: review estimate scaled to five experiments plus margin.
-    timeout-minutes: ${{ matrix.group == 'contracts' && 40 || matrix.group == 'tool-mutants' && 60 || matrix.group == 'pf' && 50 || 30 }}
+    timeout-minutes: ${{ matrix.group == 'contracts' && 41 || matrix.group == 'tool-mutants' && 60 || matrix.group == 'pf' && 50 || 30 }}
     continue-on-error: ${{ matrix.group == 'probe-hijack' }}
     env:
       CARGO_BUILD_JOBS: 2
@@ -387,15 +387,15 @@ jobs:
         run: |
           after=1080
           if [ "${{ matrix.group }}" = pf ]; then after=1800; fi
-          if [ "${{ matrix.group }}" = contracts ]; then after=1680; fi
+          if [ "${{ matrix.group }}" = contracts ]; then after=1740; fi
           # Independent recovery covers the harness and its restore captures.
           /usr/bin/sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT /private/var/db/scupper-qual/scupper-mac-qual arm --after "$after" --out /private/var/db/scupper-qual/evidence --disposable-runner
       - name: Run qualification cell
         if: matrix.group != 'tool-mutants'
-        timeout-minutes: ${{ matrix.group == 'contracts' && 22 || matrix.group == 'tool' && 10 || matrix.group == 'store' && 10 || matrix.group == 'pf' && 24 || (matrix.group == 'pf-x' || matrix.group == 'pf-x-stale') && 5 || 18 }}
+        timeout-minutes: ${{ matrix.group == 'contracts' && 23 || matrix.group == 'tool' && 10 || matrix.group == 'store' && 10 || matrix.group == 'pf' && 24 || (matrix.group == 'pf-x' || matrix.group == 'pf-x-stale') && 5 || 18 }}
         run: /usr/bin/sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,ImageOS,ImageVersion,RUNNER_NAME,GITHUB_RUN_ID,GITHUB_SHA /private/var/db/scupper-qual/scupper-mac-qual run --group ${{ matrix.group }} --out /private/var/db/scupper-qual/evidence --disposable-runner
-      # Contracts reserve 6 min setup, 22 run, 10 restore, 1 export and 1
-      # check/summary/upload within the unchanged 40-minute job limit.
+      # Contracts reserve 6 min setup, 23 run, 10 restore, 1 export and 1
+      # check/summary/upload within the 41-minute job limit.
       - name: Restore qualification state
         if: always()
         timeout-minutes: 10
