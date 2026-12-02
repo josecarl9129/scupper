@@ -2052,20 +2052,38 @@ fn feth(out: &Path, p: &mut NativePlatform) -> Result<()> {
     write_json(out, "feth-pf-before.json", &info)?;
     Ok(())
 }
+fn flush_outcome(result: Result<()>) -> super::super::flush_check::Outcome {
+    super::super::flush_check::Outcome::capture(result, |error| {
+        error.is::<super::EnvironmentIssue>()
+    })
+}
+#[allow(clippy::unnecessary_wraps)] // Case dispatch requires this signature; failures are stored as outcomes.
 fn flush(out: &Path, r: &mut CaseResult) -> Result<()> {
-    let mut p = platform(out, &out.join("r4-fixtures"), &child_pin()?)?;
-    let (observation, cleanup) = super::super::contract_check::with_cleanup(
-        &mut p,
-        |p| flush_measurement(out, r, p),
+    let mut outcomes = super::super::flush_check::Outcomes::run(
+        || child_pin().and_then(|child| platform(out, &out.join("r4-fixtures"), &child)),
+        |p| flush_measurement(out, p),
         |_| flush_cleanup(out),
+        |error| error.is::<super::EnvironmentIssue>(),
     );
-    write_json(
-        out,
-        "flush-cleanup.json",
-        &json!({"observation_error":observation.as_ref().err().map(ToString::to_string),"cleanup":format!("{cleanup:?}")}),
-    )?;
-    cleanup?;
-    observation
+    let cleanup_record = json!({"main":outcomes.main,"cleanup":outcomes.cleanup});
+    if let Err(error) = write_json(out, "flush-cleanup.json", &cleanup_record) {
+        outcomes.cleanup = super::super::flush_check::Outcome::checks([
+            outcomes.cleanup,
+            flush_outcome(Err(error)),
+        ]);
+    }
+    if let Err(error) = write_json(out, "flush-outcomes.json", &outcomes) {
+        outcomes.cleanup = super::super::flush_check::Outcome::checks([
+            outcomes.cleanup,
+            flush_outcome(Err(error)),
+        ]);
+        // A transient write failure may still allow the final evidence to be saved.
+        let _ = write_json(out, "flush-outcomes.json", &outcomes);
+    }
+    r.verdict = outcomes.verdict();
+    r.iterations = u32::from(outcomes.main.status == super::super::flush_check::Status::Ok);
+    r.detail = outcomes.detail();
+    Ok(())
 }
 fn flush_cleanup(out: &Path) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -2109,7 +2127,10 @@ fn flush_cleanup(out: &Path) -> Result<()> {
     )
 }
 #[allow(clippy::too_many_lines)] // Keep socket lifetimes and flush measurements together.
-fn flush_measurement(out: &Path, r: &mut CaseResult, p: &mut NativePlatform) -> Result<()> {
+fn flush_measurement(
+    out: &Path,
+    p: &mut NativePlatform,
+) -> Result<super::super::flush_check::Outcomes> {
     let udp = hooked(out, p)?;
     feth(out, p)?;
     super::resources::journal_anchor(out, SENTINEL, end())
@@ -2194,91 +2215,110 @@ fn flush_measurement(out: &Path, r: &mut CaseResult, p: &mut NativePlatform) -> 
         "flush-known-states.json",
         &json!({"known_tuples":known,"missing_known_flows":missing,"all_before":all_before,"before":before,"adapter_call_attempted":attempted,"adapter_result":format!("{result:?}"),"after":after,"known_survivors":known.intersection(&remaining).collect::<Vec<_>>(),"all_sockets_quiescent":true,"ownership_exception":"foreign states destroyed irreversibly; restore cannot return them"}),
     )?;
-    let vv_deleted = vv_measurement(out, p);
-    // Re-send on the same UDP sockets after deletion to measure tuple reuse.
-    // A failed attempt or unsupported dump is retained without changing verdicts.
-    let reuse_attempt = udp.send_ten().map_err(|error| error.to_string());
-    let vv_reused = (0..3).map(|_| vv_measurement(out, p)).collect::<Vec<_>>();
-    let mut reuse = Vec::new();
-    if let Some(first) = vv_before.first().and_then(|s| s["tuples"].as_object()) {
-        for (tuple, original) in first {
-            let later = &vv_reused[0]["tuples"][tuple];
-            let absent_after_deletion =
-                (vv_deleted["parsed"] == true).then(|| vv_deleted["tuples"][tuple].is_null());
-            reuse.push(json!({"tuple":tuple,"before":original,"absent_after_deletion":absent_after_deletion,
+    let mut outcomes = super::super::flush_check::Outcomes::measure(
+        p,
+        |p| {
+            super::super::flush_check::Outcome::checks([
+                flush_outcome(env(
+                    missing.is_empty() && known.len() == 4,
+                    "not every known flow was proven present by state tuple immediately before flush; no vacuous success",
+                )),
+                flush_outcome(env(
+                    !p.call_trace()
+                        .iter()
+                        .any(|s| s == "anchor_evidence:States:complete:false"),
+                    "global flush evidence incomplete",
+                )),
+                flush_outcome(env(
+                    known.is_disjoint(&remaining),
+                    "known tuples present after global flush; tuple recurrence cannot establish state identity",
+                )),
+                flush_outcome(ensure(
+                    result.is_ok(),
+                    "global flush failed; inspect complete adapter capture",
+                )),
+                flush_outcome(env(
+                    !p.call_trace()
+                        .iter()
+                        .any(|s| s == crate::decode::qualification_trace::OVERFLOW),
+                    "Q-FLUSH trace overflow",
+                )),
+            ])
+        },
+        |p| {
+            flush_outcome((|| {
+                let vv_deleted = vv_measurement(out, p);
+                // Re-send on the same UDP sockets after deletion to measure tuple reuse.
+                // A failed attempt or unsupported dump is retained without changing verdicts.
+                let reuse_attempt = udp.send_ten().map_err(|error| error.to_string());
+                let vv_reused = (0..3).map(|_| vv_measurement(out, p)).collect::<Vec<_>>();
+                let mut reuse = Vec::new();
+                if let Some(first) = vv_before.first().and_then(|s| s["tuples"].as_object()) {
+                    for (tuple, original) in first {
+                        let later = &vv_reused[0]["tuples"][tuple];
+                        let absent_after_deletion = (vv_deleted["parsed"] == true)
+                            .then(|| vv_deleted["tuples"][tuple].is_null());
+                        reuse.push(json!({"tuple":tuple,"before":original,"absent_after_deletion":absent_after_deletion,
                 "after_reuse_attempt":later,"tuple_seen_again":(vv_reused[0]["parsed"] == true).then(|| !later.is_null()),
                 "id_creatorid_changed":(!later.is_null()).then(|| later != original)}));
-        }
-    }
-    write_json(
-        out,
-        "flush-vv-identity-measurement.json",
-        &json!({"before":vv_before,
+                    }
+                }
+                write_json(
+                    out,
+                    "flush-vv-identity-measurement.json",
+                    &json!({"before":vv_before,
         "before_stability_per_tuple":vv_stability(&vv_before),"adapter_call_attempted":attempted,
             "adapter_result":format!("{result:?}"),"after_deletion":vv_deleted,
         "reuse_attempt":format!("{reuse_attempt:?}"),"reuse_protocol":"udp; same sockets and tuple",
         "after_reuse_samples":vv_reused,"reuse_stability_per_tuple":vv_stability(&vv_reused),
         "tuple_reuse":reuse,"measurement_only":true,"verdict_identity":"directed tuple from -v"}),
-    )?;
-    // Measurement only, never adapter interface removal. Generate fresh states
-    // before each selector, retain both unfiltered listings and raw results.
-    super::super::state_measure::selector_measurements(
-        p,
-        |_| {
-            tcp(feth_traffic.listener.try_clone()?, true).map_err(|e| {
-                environment_issue(format!("fresh bound feth TCP fixture unavailable: {e}"))
-            })
-        },
-        |p, args, fresh| {
-            let pre = raw(out, p, &["-s", "states", "-v"], &[])?;
-            let id = known_id(&pre, fresh.source, fresh.destination, Some("ALL"))?;
-            if id.is_none() {
-                write_json(
-                    out,
-                    "floating-state-unproven.json",
-                    &json!({"before":pre,"source":fresh.source,"destination":fresh.destination,"selector":args}),
                 )?;
-                return Err(environment_issue(
-                    "floating feth state not positively identified before selector measurement",
-                ));
-            }
-            let effect = raw(out, p, args, &[])?;
-            let post = raw(out, p, &["-s", "states", "-v"], &[])?;
-            write_json(
-                out,
-                &format!("{}.json", super::unique("floating-state-selector")),
-                &json!({"known_feth_tuple":id,"before":pre,"measurement":effect,"after":post,"measurement_only":true}),
-            )?;
-            Ok(())
+                // Measurement only, never adapter interface removal. Generate fresh states
+                // before each selector, retain both unfiltered listings and raw results.
+                super::super::state_measure::selector_measurements(
+                    p,
+                    |_| {
+                        tcp(feth_traffic.listener.try_clone()?, true).map_err(|e| {
+                            environment_issue(format!(
+                                "fresh bound feth TCP fixture unavailable: {e}"
+                            ))
+                        })
+                    },
+                    |p, args, fresh| {
+                        let pre = raw(out, p, &["-s", "states", "-v"], &[])?;
+                        let id = known_id(&pre, fresh.source, fresh.destination, Some("ALL"))?;
+                        if id.is_none() {
+                            write_json(
+                                out,
+                                "floating-state-unproven.json",
+                                &json!({"before":pre,"source":fresh.source,"destination":fresh.destination,"selector":args}),
+                            )?;
+                            return Err(environment_issue(
+                                "floating feth state not positively identified before selector measurement",
+                            ));
+                        }
+                        let effect = raw(out, p, args, &[])?;
+                        let post = raw(out, p, &["-s", "states", "-v"], &[])?;
+                        write_json(
+                            out,
+                            &format!("{}.json", super::unique("floating-state-selector")),
+                            &json!({"known_feth_tuple":id,"before":pre,"measurement":effect,"after":post,"measurement_only":true}),
+                        )?;
+                        Ok(())
+                    },
+                )?;
+                env(
+                    !p.call_trace()
+                        .iter()
+                        .any(|s| s == crate::decode::qualification_trace::OVERFLOW),
+                    "Q-FLUSH trace overflow during selector measurement",
+                )
+            })())
         },
-    )?;
+    );
     let _ = keep_alive;
-    env(
-        missing.is_empty() && known.len() == 4,
-        "not every known flow was proven present by state tuple immediately before flush; no vacuous success",
-    )?;
-    env(
-        !p.call_trace()
-            .iter()
-            .any(|s| s == "anchor_evidence:States:complete:false"),
-        "global flush evidence incomplete",
-    )?;
-    env(
-        known.is_disjoint(&remaining),
-        "known tuples present after global flush; tuple recurrence cannot establish state identity",
-    )?;
-    ensure(
-        result.is_ok(),
-        "reviewed global flush failed; inspect complete adapter capture",
-    )?;
-    r.iterations = 1;
-    r.verdict = Verdict::AssumptionHolds;
-    env(
-        !p.call_trace()
-            .iter()
-            .any(|s| s == crate::decode::qualification_trace::OVERFLOW),
-        "Q-FLUSH trace overflow",
-    )?;
-    r.detail="reviewed global flush completed; each of four positively identified known tuples absent in complete post-call inventory; tuple measurement only; foreign states cannot be restored".into();
-    Ok(())
+    if outcomes.main.status == super::super::flush_check::Status::Ok {
+        outcomes.main.detail = "global flush completed; each of four positively identified known tuples absent in complete post-call inventory; tuple measurement only; foreign states cannot be restored".into();
+    }
+    Ok(outcomes)
 }

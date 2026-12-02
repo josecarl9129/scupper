@@ -677,6 +677,105 @@ exit 1
         return subprocess.run([sys.executable, "-B", str(CHECKER), str(self.root), *arguments],
                               capture_output=True, text=True, env=env, check=False)
 
+    def test_flush_precedence_for_all_main_selector_and_cleanup_outcomes(self):
+        from itertools import product
+        from flush_artifacts import validate_flush_outcomes
+        statuses = ('ok', 'environment_issue', 'contract_violation', 'not_run')
+        verdicts = ('assumption_holds', 'inconclusive', 'contract_violation',
+                    'measurement', 'assumption_refuted')
+        for main, selector, cleanup in product(statuses, repeat=3):
+            outcomes = {name: dict(status=status, detail=f'{name}: {status}')
+                        for name, status in [('main', main), ('selector', selector),
+                                             ('cleanup', cleanup)]}
+            expected = ('contract_violation' if 'contract_violation' in (main, selector, cleanup)
+                        else 'assumption_holds' if main == selector == cleanup == 'ok'
+                        else 'inconclusive')
+            for verdict in verdicts:
+                with self.subTest(main=main, selector=selector, cleanup=cleanup, verdict=verdict):
+                    if verdict == expected:
+                        validate_flush_outcomes(outcomes, verdict)
+                    else:
+                        with self.assertRaises(ValueError):
+                            validate_flush_outcomes(outcomes, verdict)
+
+    def test_flush_outcomes_require_status_and_detail_including_not_run_reason(self):
+        import copy
+        from flush_artifacts import validate_flush_outcomes
+        valid = {name: dict(status='not_run', detail='fixture unavailable')
+                 for name in ('main', 'selector', 'cleanup')}
+        for name in valid:
+            for change in [lambda value: value.pop(name),
+                           lambda value: value[name].pop('status'),
+                           lambda value: value[name].pop('detail'),
+                           lambda value: value[name].update(status='unknown'),
+                           lambda value: value[name].update(detail='  '),
+                           lambda value: value[name].update(detail=None)]:
+                broken = copy.deepcopy(valid)
+                change(broken)
+                with self.assertRaises((ValueError, KeyError, TypeError)):
+                    validate_flush_outcomes(broken, 'inconclusive')
+
+    def test_flush_checker_checks_case_and_combined_verdicts(self):
+        outcomes = dict(main=dict(status='contract_violation', detail='flush failed'),
+                        selector=dict(status='environment_issue', detail='fresh fixture unavailable'),
+                        cleanup=dict(status='ok', detail='completed'))
+        result = dict(self.result, case='Q-FLUSH', verdict='contract_violation')
+        self.write_json('flush-outcomes.json', outcomes)
+        for filename in ['Q-FLUSH.json', 'verdicts.json']:
+            with self.subTest(filename=filename):
+                def write_result(verdict):
+                    record = dict(result, verdict=verdict)
+                    self.write_json(filename, [record] if filename == 'verdicts.json' else record)
+                write_result('contract_violation')
+                checked = self.check()
+                self.assertEqual(checked.returncode, 0, checked.stderr)
+                for verdict in ['inconclusive', 'assumption_holds']:
+                    self.write_json('Q-SMOKE.json', self.result)
+                    self.write_json('verdicts.json', [self.result])
+                    write_result(verdict)
+                    checked = self.check()
+                    self.assertEqual(checked.returncode, 1)
+                    self.assertIn('contradicts outcomes', checked.stderr)
+                if filename == 'Q-FLUSH.json':
+                    (self.root / filename).unlink()
+                self.write_json('Q-SMOKE.json', self.result)
+                self.write_json('verdicts.json', [self.result])
+
+    def test_missing_flush_outcomes_report_case_verdict_and_detail(self):
+        for filename in ['Q-FLUSH.json', 'verdicts.json']:
+            for verdict in ['contract_violation', 'inconclusive', 'assumption_holds']:
+                with self.subTest(filename=filename, verdict=verdict):
+                    self.write_json('Q-SMOKE.json', self.result)
+                    self.write_json('verdicts.json', [self.result])
+                    result = dict(self.result, case='Q-FLUSH', verdict=verdict,
+                                  detail='panic: selector failed')
+                    self.write_json(filename, [result] if filename == 'verdicts.json' else result)
+                    checked = self.check()
+                    self.assertEqual(checked.returncode, 1)
+                    self.assertIn('flush-outcomes.json', checked.stderr)
+                    self.assertIn(f'Q-FLUSH verdict {verdict!r}', checked.stderr)
+                    self.assertIn('panic: selector failed', checked.stderr)
+                    self.assertNotIn('missing or invalid executable identity evidence', checked.stderr)
+                    if filename == 'Q-FLUSH.json':
+                        (self.root / filename).unlink()
+
+    def test_invalid_flush_outcomes_do_not_hide_other_verdict_errors(self):
+        result = dict(self.result, case='Q-FLUSH', verdict='contract_violation',
+                      detail='panic: selector failed')
+        other = dict(self.result, binary_sha256='b' * 64)
+        self.write_json('verdicts.json', [result, other])
+        for content in ['invalid json', '{}']:
+            with self.subTest(content=content):
+                self.write_json('Q-SMOKE.json', self.result)
+                self.write_json('verdicts.json', [result, other])
+                (self.root / 'flush-outcomes.json').write_text(content)
+                checked = self.check()
+                self.assertEqual(checked.returncode, 1)
+                self.assertIn('flush-outcomes.json', checked.stderr)
+                self.assertIn("Q-FLUSH verdict 'contract_violation'", checked.stderr)
+                self.assertIn('panic: selector failed', checked.stderr)
+                self.assertIn('Q-SMOKE: harness SHA256 mismatch', checked.stderr)
+
     def test_flush_selectors_use_retaining_measurement_loop(self):
         contracts = (REPO / "crates/scupper-mac/src/qual/contracts.rs").read_text()
         flush = contracts[contracts.index("fn flush_measurement("):]

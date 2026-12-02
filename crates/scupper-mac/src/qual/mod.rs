@@ -21,6 +21,8 @@ mod descendant_measure;
 #[cfg(any(target_os = "macos", test))]
 mod evidence_path;
 #[cfg(any(target_os = "macos", test))]
+mod flush_check;
+#[cfg(any(target_os = "macos", test))]
 mod guard;
 #[cfg(any(target_os = "macos", test))]
 mod jobs;

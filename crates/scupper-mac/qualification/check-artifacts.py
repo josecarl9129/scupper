@@ -7,6 +7,7 @@ import re
 import sys
 
 from desc_artifacts import validate_desc_rows, validate_hidden_rows
+from flush_artifacts import validate_flush_outcomes
 
 root = Path(sys.argv[1])
 
@@ -104,6 +105,14 @@ else:
             for result in verdicts:
                 if result.get("binary_sha256") != built:
                     identity_errors.append(f"{result.get('case', 'unknown case')}: harness SHA256 mismatch")
+                if result.get("case") == "Q-FLUSH":
+                    try:
+                        validate_flush_outcomes(
+                            json.loads((root / "flush-outcomes.json").read_text()), result["verdict"])
+                    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                        identity_errors.append(
+                            f"Q-FLUSH verdict {result.get('verdict')!r}, detail {result.get('detail')!r}: "
+                            f"missing or invalid flush-outcomes.json: {error}")
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
             identity_errors.append(f"missing or invalid executable identity evidence: {error}")
     elif list(root.glob("Q-*.json")) or (root / "verdicts.json").exists():
