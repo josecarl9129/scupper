@@ -145,7 +145,7 @@ class ArtifactTests(unittest.TestCase):
             for ancestor in observation['ancestors']:
                 ancestor['kernel']['result'] = {'Ok': [ancestor['name']]}
                 ancestor['kernel_lists_name'] = True
-                visible = not ancestor['name'].startswith('_')
+                visible = ancestor['name'] != '_pf'
                 ancestor['text_lists_name'] = visible
                 for field in ['text', 'verbose']:
                     ancestor[field]['stdout'] = f"  {ancestor['path']}/{ancestor['name']}\n" if visible else ''
@@ -156,6 +156,32 @@ class ArtifactTests(unittest.TestCase):
             observation[read_mode]['adapter_result'] = 'Ok(None)' if read_mode == mode else FOREIGN
         row['findings'] = [[True, f"{row['fixture_path']}: class={row['class']}; route={row['route']}; absent_modes={mode}"]]
         return [row]
+
+    def test_populated_listed_x_stays_foreign_and_cannot_qualify(self):
+        from desc_artifacts import FOREIGN, validate_hidden_rows
+        import copy
+        for depth in [1, 2]:
+            rows = self.violating_hidden_rows(depth, route='table-add-x', index=2, kind='table')
+            row = rows[0]
+            observation = row['observations'][0]
+            self.assertTrue(observation['ancestors'][-1]['text_lists_name'])
+            self.assertTrue(observation['ancestors'][-1]['kernel_lists_name'])
+            for mode in ['production', 'measurement_recursive']:
+                observation[mode]['adapter_result'] = FOREIGN
+            row['findings'] = [[False, 'populated _x rejected as foreign content']]
+            validate_hidden_rows(rows, 'inconclusive', depth=depth)
+            holds_rows = [candidate for candidate in self.hidden_rows() if candidate['depth'] == depth]
+            refused = copy.deepcopy(row)
+            refused['attempt']['exit_code'] = 1
+            refused['findings'] = []
+            holds_rows = [refused if candidate['route'] == row['route'] else candidate for candidate in holds_rows]
+            with self.assertRaisesRegex(ValueError, '^hidden population evidence mismatch$'):
+                validate_hidden_rows(holds_rows, 'assumption_holds', depth=depth)
+            for mode in ['production', 'measurement_recursive']:
+                broken = copy.deepcopy(rows)
+                broken[0]['observations'][0][mode]['adapter_result'] = 'Ok(None)'
+                with self.assertRaises(ValueError):
+                    validate_hidden_rows(broken, 'inconclusive', depth=depth)
 
     def test_hidden_split_cases_accept_only_their_own_complete_depth_matrix(self):
         from desc_artifacts import validate_hidden_rows

@@ -373,7 +373,7 @@ pub trait Commands {
 /// anchors count as absent. Uncommitted transaction rulesets, inactive tables,
 /// runtime states and source-tracking nodes are outside this contract.
 /// Kernel censuses include hidden children and must agree with complete CLI
-/// inventories after removing underscore-prefixed names from the kernel list.
+/// inventories after removing only the exact name `_pf` from the kernel list.
 /// Reviewed production builds reject every child. A separately reviewed recursive
 /// row can accept empty descendants within the depth/count bounds. Repeated
 /// censuses mitigate concurrent change; they do not provide a snapshot.
@@ -437,7 +437,7 @@ fn census(io: &mut impl Commands, path: &str) -> Result<Option<BTreeSet<String>>
 fn agree(text: &str, path: &str, children: &BTreeSet<String>) -> Result<(), SysError> {
     let visible = children
         .iter()
-        .filter(|name| !name.starts_with('_'))
+        .filter(|name| name.as_str() != "_pf")
         .map(String::as_str)
         .collect();
     if inventory_at(text, path)? != visible {

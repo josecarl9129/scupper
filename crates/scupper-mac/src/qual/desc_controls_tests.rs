@@ -59,7 +59,7 @@ impl Fake {
                 .keys()
                 .filter(|name| {
                     name.rsplit_once('/')
-                        .is_some_and(|(parent, name)| parent == path && !name.starts_with('_'))
+                        .is_some_and(|(parent, name)| parent == path && name != "_pf")
                 })
                 .fold(String::new(), |mut text, name| {
                     text.push_str("  ");

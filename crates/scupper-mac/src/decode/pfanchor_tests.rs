@@ -672,9 +672,6 @@ impl Commands for Tree {
         {
             return result;
         }
-        if path == "scupper-qual" {
-            return Ok(Some(vec!["scupper".into()]));
-        }
         self.nodes
             .get(path)
             .map(|(_, children)| {
@@ -700,9 +697,6 @@ impl Commands for Tree {
         {
             return Ok(text.clone());
         }
-        if path == "scupper-qual" {
-            return text("  scupper-qual/scupper\n");
-        }
         if path.ends_with("/child")
             && let Some((bad_flag, result)) = &self.bad
             && flag == *bad_flag
@@ -720,7 +714,7 @@ impl Commands for Tree {
         let out = match flag {
             "-sA" => children
                 .iter()
-                .filter(|child| !child.rsplit('/').next().unwrap().starts_with('_'))
+                .filter(|child| child.rsplit('/').next().unwrap() != "_pf")
                 .fold(String::new(), |mut text, child| {
                     text.push_str("  ");
                     text.push_str(child);
@@ -750,6 +744,11 @@ fn tree(recursive: bool, chain: usize) -> Tree {
         recursive,
         ..Tree::default()
     };
+    io.nodes
+        .entry(path().parent().into())
+        .or_default()
+        .1
+        .push(path().as_str().into());
     let mut parent = path().as_str().to_owned();
     for _ in 0..chain {
         let child = format!("{parent}/child");
@@ -1181,7 +1180,7 @@ fn visible_inventory_disagreement_and_missing_in_one_parent_are_unknown() {
         }
         assert_eq!(read(&mut io, &path()), Err(SysError::Unknown));
     }
-    // Even a listed underscore name is a disagreement: the reviewed CLI hides it.
+    // A listed `_pf` is a disagreement: the reviewed CLI hides exactly that name.
     let mut io = hidden_tree(true, 1);
     io.cli.insert(
         path().as_str().into(),
@@ -1253,12 +1252,14 @@ fn text_review_precedes_census_review_before_commands_or_census() {
 }
 
 #[test]
-fn owned_hidden_name_presence_comes_from_kernel_parent() {
+fn owned_underscore_name_presence_requires_cli_and_kernel_parent_agreement() {
     let hidden = AnchorPath::new("scupper-qual/_owned").unwrap();
     for populated in [false, true] {
         let mut io = tree(false, 0);
-        io.cli
-            .insert("scupper-qual".into(), Text::Present(String::new()));
+        io.cli.insert(
+            "scupper-qual".into(),
+            Text::Present("  scupper-qual/_owned\n".into()),
+        );
         io.censuses.insert(
             "scupper-qual".into(),
             VecDeque::from([Ok(Some(vec!["_owned".into()]))]),
@@ -1275,6 +1276,13 @@ fn owned_hidden_name_presence_comes_from_kernel_parent() {
                 Ok(None)
             }
         );
+        io.cli
+            .insert("scupper-qual".into(), Text::Present(String::new()));
+        io.censuses.insert(
+            "scupper-qual".into(),
+            VecDeque::from([Ok(Some(vec!["_owned".into()]))]),
+        );
+        assert_eq!(read(&mut io, &hidden), Err(SysError::Unknown));
     }
 }
 
@@ -1354,4 +1362,160 @@ fn unmodelled_paths_are_errors_in_test_commands_and_censuses() {
         io.kernel_children("scupper-qual/unmodelled"),
         Err(SysError::Unknown)
     );
+}
+
+fn named_child_tree(build: &'static str, recursive: bool, name: &str) -> Tree {
+    let mut io = tree(recursive, 0);
+    io.build = Some(build);
+    let child = format!("{}/{name}", path().as_str());
+    io.nodes
+        .entry(path().as_str().into())
+        .or_default()
+        .1
+        .push(child.clone());
+    io.nodes.entry(child).or_default();
+    io
+}
+
+#[test]
+fn listed_x_parent_sibling_matches_plain_foreign_sibling() {
+    for build in ["24H232", "25G332"] {
+        for policy in ["", "block all\n"] {
+            let mut plain = tree(false, 0);
+            plain.build = Some(build);
+            plain.nodes.entry(path().as_str().into()).or_default().0 = policy.into();
+            plain
+                .nodes
+                .entry(path().parent().into())
+                .or_default()
+                .1
+                .push("scupper-qual/foreign".into());
+            let expected = read(&mut plain, &path());
+            assert_eq!(expected, Ok((!policy.is_empty()).then(|| policy.into())));
+
+            let mut io = tree(false, 0);
+            io.build = Some(build);
+            io.nodes.entry(path().as_str().into()).or_default().0 = policy.into();
+            io.nodes
+                .entry(path().parent().into())
+                .or_default()
+                .1
+                .push("scupper-qual/_x".into());
+            assert_eq!(read(&mut io, &path()), expected, "{build}: {policy:?}");
+        }
+    }
+}
+
+#[test]
+fn omitted_kernel_x_parent_sibling_is_unknown() {
+    for build in ["24H232", "25G332"] {
+        let mut io = tree(false, 0);
+        io.build = Some(build);
+        io.nodes
+            .entry(path().parent().into())
+            .or_default()
+            .1
+            .push("scupper-qual/_x".into());
+        io.cli.insert(
+            path().parent().into(),
+            Text::Present("  scupper-qual/scupper\n".into()),
+        );
+        assert_eq!(read(&mut io, &path()), Err(SysError::Unknown));
+        assert_eq!(io.calls, vec![vec!["-a", "scupper-qual", "-sA"]]);
+        assert_eq!(io.kernel_calls, vec!["scupper-qual"]);
+    }
+}
+
+#[test]
+fn listed_x_child_matches_plain_foreign_child_without_recursion() {
+    for build in ["24H232", "25G332"] {
+        let mut plain = named_child_tree(build, false, "foreign");
+        let expected = read(&mut plain, &path());
+        assert_eq!(
+            expected,
+            Err(SysError::ForeignAnchorContent(ForeignClass::Child))
+        );
+        for name in ["_x", "_pf2", "_PF", "_"] {
+            let mut io = named_child_tree(build, false, name);
+            assert_eq!(read(&mut io, &path()), expected, "{build}: {name}");
+            let child = format!("{}/{name}", path().as_str());
+            assert!(
+                !io.calls
+                    .iter()
+                    .any(|args| args.get(1).map(String::as_str) == Some(child.as_str()))
+            );
+        }
+    }
+}
+
+#[test]
+fn omitted_kernel_x_child_is_unknown() {
+    for build in ["24H232", "25G332"] {
+        let mut io = named_child_tree(build, false, "_x");
+        io.cli
+            .insert(path().as_str().into(), Text::Present(String::new()));
+        assert_eq!(read(&mut io, &path()), Err(SysError::Unknown));
+    }
+}
+
+#[test]
+fn omitted_kernel_pf_child_passes_agreement() {
+    for build in ["24H232", "25G332"] {
+        let mut io = named_child_tree(build, false, "_pf");
+        assert_eq!(
+            read(&mut io, &path()),
+            Err(SysError::ForeignAnchorContent(ForeignClass::Child))
+        );
+    }
+}
+
+#[test]
+fn listed_kernel_pf_child_is_unknown() {
+    for build in ["24H232", "25G332"] {
+        let mut io = named_child_tree(build, true, "_pf");
+        io.cli.insert(
+            path().as_str().into(),
+            Text::Present(format!("  {}/_pf\n", path().as_str())),
+        );
+        assert_eq!(read(&mut io, &path()), Err(SysError::Unknown));
+    }
+}
+
+#[test]
+fn recursive_populated_x_table_is_foreign_content() {
+    for build in ["24H232", "25G332"] {
+        let mut io = named_child_tree(build, true, "_x");
+        let child = format!("{}/_x", path().as_str());
+        io.tables.insert(child.clone());
+        assert_eq!(
+            read(&mut io, &path()),
+            Err(SysError::ForeignAnchorContent(ForeignClass::Table))
+        );
+        assert!(io.calls.iter().any(|args| args == &["-a", &child, "-sT"]));
+    }
+}
+
+#[test]
+fn recursive_empty_retained_x_matches_empty_retained_pf() {
+    for build in ["24H232", "25G332"] {
+        let mut pf = named_child_tree(build, true, "_pf");
+        let expected = read(&mut pf, &path());
+        assert_eq!(expected, Ok(None));
+        let mut io = named_child_tree(build, true, "_x");
+        assert_eq!(read(&mut io, &path()), expected);
+        for flag in ["-sr", "-sn", "-sT", "-sA", "-sd"] {
+            assert!(
+                io.calls
+                    .iter()
+                    .any(|args| args == &["-a", "scupper-qual/scupper/_x", flag])
+            );
+        }
+        assert_eq!(
+            io.kernel_calls
+                .iter()
+                .filter(|p| *p == "scupper-qual/scupper/_x")
+                .count(),
+            2
+        );
+    }
 }

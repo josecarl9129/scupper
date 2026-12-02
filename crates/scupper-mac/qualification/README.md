@@ -344,8 +344,10 @@ remain unchanged. Reviewing text does not qualify production enforcement.
 ruleset class (filter/scrub, nat/rdr/binat, tables, dummynet) at or under the
 owned path, assuming no other writer changes that subtree during the read.
 Empty retained anchors count as absent. Parent presence comes from the kernel
-census; complete `-sA` inventories must equal the kernel names with every
-underscore-prefixed name removed. Missing-parent results must agree in both
+census; complete `-sA` inventories must equal the kernel names with only
+the exact name `_pf` removed. Both reviewed builds list `_x` and other
+underscore-prefixed names. An omitted kernel-listed `_x` or a listed `_pf`
+returns `Unknown`. Missing-parent results must agree in both
 inventories and with the root CLI list. An absent owned path must also agree
 with the pinned missing-anchor filter result.
 
@@ -776,7 +778,10 @@ measurement cases with twelve routes each, each sample in a fresh `FixtureNames`
 subtree. D1 measures children below `<fx>`; D2 measures below `<fx>/x` and
 retains an empty named child beneath `x`. The original nine routes target `_pf`.
 Three additional table-add routes target `_x` (`table-add-x`), `_pf/_pf`
-(`table-add-nested`) and `_pf/c` (`table-add-visible`). All table-add routes use
+(`table-add-nested`) and `_pf/c` (`table-add-visible`). The `_x` route agrees
+with the CLI inventory and reaches foreign-content rejection: the production
+read remains Err, and the recursive measurement rejects its populated table.
+All table-add routes use
 `-t q -T add 192.0.2.9`.
 
 The timing model retains the original 15-second sample allowance and adds five
@@ -821,7 +826,7 @@ with text inventories (`-sA` and `-sA -v`), kernel enumeration with cap 256,
 and explicit kernel/text membership results for the next path component.
 Unknown membership is null. It also retains all six direct reads, and `pfanchor::read` at the
 fixture root. The production read uses `qualified` and the real REVIEWS; the
-second read uses qualification-only recursion and kernel inventory merging.
+second read uses qualification-only recursion with the same CLI/kernel agreement.
 Accepted inline content is also measured after flushing its parent's filter
 and translation references, with direct reads establishing what remains.
 

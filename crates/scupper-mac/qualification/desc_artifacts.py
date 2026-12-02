@@ -282,6 +282,8 @@ def validate_hidden_rows(rows, verdict, depth=None):
                     raise ValueError('hidden read mode or trace missing')
                 for call in read['calls']:
                     hidden_raw(call, holds)
+                # FOREIGN also covers a listed `_x`: agreement proceeds to the
+                # content checks. Unknown still cannot qualify a complete read.
                 if holds and read.get('adapter_result') not in ['Ok(None)', FOREIGN]:
                     raise ValueError('hidden read incomplete')
             absent_modes = [mode for mode in ['production', 'measurement_recursive']

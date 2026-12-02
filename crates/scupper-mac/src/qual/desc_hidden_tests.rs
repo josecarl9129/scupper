@@ -107,7 +107,7 @@ impl ControlIo for Fake {
                     .filter(|child| {
                         child
                             .rsplit_once('/')
-                            .is_some_and(|(p, name)| p == path && !name.starts_with('_'))
+                            .is_some_and(|(p, name)| p == path && name != "_pf")
                     })
                     .fold(String::new(), |mut text, child| {
                         text.push_str("  ");
@@ -485,7 +485,7 @@ fn new_table_routes_record_every_ancestor_and_both_modes_at_each_depth() {
                 assert_eq!(ancestor["kernel_lists_name"], true, "{row}");
                 assert_eq!(
                     ancestor["text_lists_name"],
-                    !ancestor["name"].as_str().unwrap().starts_with('_')
+                    ancestor["name"].as_str().unwrap() != "_pf"
                 );
                 assert!(io.journal.contains(ancestor["path"].as_str().unwrap()));
             }
@@ -496,6 +496,12 @@ fn new_table_routes_record_every_ancestor_and_both_modes_at_each_depth() {
                     .contains(&json!("table-addresses"))
             );
             for mode in ["production", "measurement_recursive"] {
+                // Listed `_x` now reaches the same content checks as `_pf`.
+                assert_eq!(
+                    observation[mode]["adapter_result"],
+                    "Err(Failed(\"foreign content in owned anchor\"))",
+                    "{row}"
+                );
                 assert_ne!(
                     observation[mode]["calls"].as_array().unwrap().as_slice(),
                     [] as [Value; 0]
