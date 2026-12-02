@@ -922,14 +922,52 @@ fn anchors(out: &Path, r: &mut CaseResult) -> Result<()> {
         &format!("Q-ANCHOR measurements/environment: {findings:?}"),
     )
 }
+fn descendant_group_status(name: &str, outcome: Result<()>, findings: &mut Findings) -> String {
+    if let Err(error) = outcome {
+        findings.push((
+            !error.is::<super::EnvironmentIssue>(),
+            format!("{name}: {error}"),
+        ));
+        format!("{name} attempted, stopped: {error}")
+    } else {
+        format!("{name} attempted; outcomes recorded")
+    }
+}
 fn descendants(out: &Path, r: &mut CaseResult) -> Result<()> {
     let mut findings = Findings::new();
-    let mut p = platform(out, &out.join("r4-fixtures"), &child_pin()?)?;
-    // Original journal authority is reused only after the between-case absence check.
-    optimizer_controls(out, &mut p, &mut findings)?;
-    foreign_fixtures(out, &mut p, &mut findings)?;
-    let from_sdk_header = descendant_measurements(out, &mut p, &mut findings, r)?;
-    write_json(out, "descendant-outcomes.json", &findings)?;
+    let mut layout = super::ruleset_abi::collect(out, end());
+    let from_sdk_header = layout["pfioc_ruleset"]["from_sdk_header"]
+        .as_bool()
+        .unwrap_or(false);
+    let abi_verdict = super::super::ruleset_abi::assess(&layout);
+    if abi_verdict != Verdict::AssumptionHolds {
+        findings.push((
+            abi_verdict == Verdict::ContractViolation,
+            format!("descendant ruleset ABI: {abi_verdict:?}"),
+        ));
+    }
+    if let Err(error) = write_json(out, "descendant-abi.json", &layout) {
+        findings.push((false, format!("ABI evidence write failed: {error}")));
+    }
+    let setup = child_pin().and_then(|child| platform(out, &out.join("r4-fixtures"), &child));
+    let measurements = match setup {
+        Ok(mut p) => {
+            // Original journal authority is reused only after the between-case absence check.
+            let optimizer = optimizer_controls(out, &mut p, &mut findings);
+            let optimizer = descendant_group_status("optimizer controls", optimizer, &mut findings);
+            let foreign = foreign_fixtures(out, &mut p, &mut findings);
+            let foreign = descendant_group_status("foreign fixtures", foreign, &mut findings);
+            let descendants = descendant_measurements(out, &mut p, &mut findings, r, &mut layout);
+            let descendants =
+                descendant_group_status("descendant fixtures", descendants, &mut findings);
+            format!("{optimizer}; {foreign}; {descendants}")
+        }
+        Err(error) => {
+            let detail = format!("measurements skipped: platform setup failed: {error}");
+            findings.push((!error.is::<super::EnvironmentIssue>(), detail.clone()));
+            detail
+        }
+    };
     let provenance = if from_sdk_header {
         "SDK header checked against XNU-published layout pins"
     } else {
@@ -937,8 +975,11 @@ fn descendants(out: &Path, r: &mut CaseResult) -> Result<()> {
     };
     write!(
         &mut r.detail,
-        "; optimizer and foreign-fixture outcomes recorded; ruleset ABI from_sdk_header={from_sdk_header}: {provenance}; no descendant coverage flag promoted"
+        "; {measurements}; ruleset ABI {abi_verdict:?}, from_sdk_header={from_sdk_header}: {provenance}; no descendant coverage flag promoted"
     )?;
+    if let Err(error) = write_json(out, "descendant-outcomes.json", &findings) {
+        findings.push((false, format!("descendant outcomes write failed: {error}")));
+    }
     let verdict = super::super::desc_inventory::verdict(&findings);
     ensure(
         verdict != Verdict::ContractViolation,
@@ -1331,33 +1372,10 @@ fn descendant_measurements(
     p: &mut NativePlatform,
     findings: &mut Findings,
     r: &mut CaseResult,
-) -> Result<bool> {
+    layout: &mut Value,
+) -> Result<()> {
     const ROOT: &str = "scupper-qual/children";
-    let abi = invoke_before(
-        super::probe_path()?.to_str().ok_or("probe path")?,
-        &[],
-        end(),
-    );
-    write_json(out, "descendant-abi-command.json", &abi)?;
-    env(abi.complete(), "descendant ioctl ABI probe incomplete")?;
-    let layout: Value = serde_json::from_str(&abi.stdout)?;
-    write_json(out, "descendant-abi.json", &layout)?;
-    let from_sdk_header = layout["pfioc_ruleset"]["from_sdk_header"]
-        .as_bool()
-        .ok_or_else(|| environment_issue("descendant ABI provenance flag missing"))?;
-    env(
-        layout["pfioc_ruleset"]["size"].as_u64() == Some(scupper_darwin::PF_RULESET_SIZE as u64)
-            && ["nr", "path", "name"]
-                .iter()
-                .zip(scupper_darwin::PF_RULESET_FIELDS)
-                .all(|(field, offset)| {
-                    layout["pfioc_ruleset"]["fields"][field].as_u64() == Some(offset as u64)
-                })
-            && layout["DIOCGETRULESETS"].as_u64()
-                == Some(u64::from(scupper_darwin::DIOCGETRULESETS))
-            && layout["DIOCGETRULESET"].as_u64() == Some(u64::from(scupper_darwin::DIOCGETRULESET)),
-        "descendant XNU layout pin mismatch",
-    )?;
+    let mut coverage = super::super::ruleset_abi::Coverage::new();
     super::resources::journal_anchor(out, ROOT, end())
         .map_err(|e| environment_issue(e.to_string()))?;
     let mut cleanup_failure = None::<String>;
@@ -1397,6 +1415,7 @@ fn descendant_measurements(
             )
         {
             skipped.push(name);
+            coverage.complete = false;
             write_json(
                 out,
                 "anchor-children-inline-multiline-reviewed.json",
@@ -1414,6 +1433,7 @@ fn descendant_measurements(
             .next()
             .ok_or_else(|| environment_issue("fixture parent name"))?;
         let mut inventory_findings = Vec::new();
+        let mut enumeration_finished = false;
         measurement_attempt(out, &format!("children-{name}"), findings, || {
             env(
                 cleanup_failure.is_none(),
@@ -1483,7 +1503,7 @@ fn descendant_measurements(
                         None
                     };
                     // Explicit target reads cover creation hidden from both enumerators.
-                    let before = measure_children(out, p, &parent, &explicit)?;
+                    let before = measure_children(out, p, &parent, &explicit, &mut coverage)?;
                     inventory_findings
                         .extend(super::super::desc_inventory::findings(&json!(before)));
                     let mut flushes = vec![];
@@ -1507,7 +1527,8 @@ fn descendant_measurements(
                             );
                         }
                     }
-                    let after = measure_children(out, p, &parent, &explicit)?;
+                    let after = measure_children(out, p, &parent, &explicit, &mut coverage)?;
+                    enumeration_finished = true;
                     inventory_findings
                         .extend(super::super::desc_inventory::findings(&json!(after)));
                     let reviewed_rejection = super::super::contract_check::descendant_rejection(
@@ -1551,12 +1572,19 @@ fn descendant_measurements(
                 .map_err(|e| environment_issue(format!("children-{name} cleanup failure: {e}")))?;
             observation
         })?;
+        coverage.complete &= enumeration_finished;
+        coverage.record(layout);
+        // A partial record cannot claim completion before all fixtures were visited.
+        layout["enumeration_complete"] = json!(false);
+        write_json(out, "descendant-abi.json", layout)?;
         findings.extend(
             inventory_findings
                 .into_iter()
                 .map(|finding| (true, finding)),
         );
     }
+    coverage.record(layout);
+    write_json(out, "descendant-abi.json", layout)?;
     let length_detail =
         path_length_measurements(out, p, findings, &mut next_parent, &mut cleanup_failure)
             .map_err(environment_issue)?;
@@ -1564,7 +1592,7 @@ fn descendant_measurements(
         "{} descendant fixtures attempted; skipped fixtures: {skipped:?}; {length_detail}",
         r.iterations
     );
-    Ok(from_sdk_header)
+    Ok(())
 }
 
 struct PathLengthIo<'a> {
@@ -1697,6 +1725,7 @@ fn measure_children(
     p: &mut NativePlatform,
     root: &str,
     explicit: &[String],
+    coverage: &mut super::super::ruleset_abi::Coverage,
 ) -> Result<Vec<Value>> {
     let mut pending = std::collections::BTreeMap::from([(root.to_owned(), 0)]);
     // Include every ancestor and a direct target even when enumeration omits it.
@@ -1721,7 +1750,9 @@ fn measure_children(
             raw(out, p, &["-a", ancestor, "-sA"], &[])?
         };
         let comparison = kernel_comparison(ancestor, &listing, kernel_before);
-        reads.push(json!({"path":ancestor,"inventory":listing,"kernel":comparison}));
+        let row = json!({"path":ancestor,"inventory":listing,"kernel":comparison});
+        coverage.observe(root, std::slice::from_ref(&row));
+        reads.push(row);
     }
     while let Some((path, depth)) = pending.pop_first() {
         if !visited.insert(path.clone()) {
@@ -1741,6 +1772,7 @@ fn measure_children(
             &format!("{}.json", super::unique("children-classes")),
             &row,
         )?;
+        coverage.observe(root, std::slice::from_ref(&row));
         // Visit the union, retaining the exact difference in the row above.
         for key in ["text_names", "kernel_names"] {
             if let Some(names) = comparison[key].as_array() {

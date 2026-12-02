@@ -1,5 +1,6 @@
 """Portable executable-identity and redaction regression checks."""
 import json
+import copy
 import hashlib
 import os
 import re
@@ -674,7 +675,7 @@ exit 1
         (self.root / name).write_text(json.dumps(value))
 
     def check(self, *arguments, env=None):
-        return subprocess.run([sys.executable, "-B", str(CHECKER), str(self.root), *arguments],
+        return subprocess.run([sys.executable, "-I", "-B", str(CHECKER), str(self.root), *arguments],
                               capture_output=True, text=True, env=env, check=False)
 
     def test_flush_precedence_for_all_main_selector_and_cleanup_outcomes(self):
@@ -966,6 +967,7 @@ exit 1
         # Select the absent branch in a copy without redefining compiler builtins.
         missing_header = self.root / "missing-layout.h"
         text = header.read_text()
+        (self.root / "pf-rulesets-values.h").write_text(header.with_name("pf-rulesets-values.h").read_text())
         self.assertEqual(text.count("#if __has_include(<net/pfvar.h>)"), 1)
         missing_header.write_text(text.replace("#if __has_include(<net/pfvar.h>)", "#if 0", 1))
         net = self.root / "net"
@@ -1001,7 +1003,11 @@ exit 1
                 self.assertEqual(layout["pfioc_ruleset"]["layout_source"],
                                  "sdk-header" if present else "xnu-published-pin")
                 self.assertEqual(layout["pfioc_ruleset"]["size"], 1092)
-                self.assertEqual(layout["pfioc_ruleset"]["fields"], {"nr": 0, "path": 4, "name": 1028})
+                self.assertEqual(layout["pfioc_ruleset"]["fields"], {
+                    "nr": {"offset": 0, "size": 4, "alignment": 4},
+                    "path": {"offset": 4, "size": 1024, "alignment": 1, "array_length": 1024},
+                    "name": {"offset": 1028, "size": 64, "alignment": 1, "array_length": 64}})
+                self.assertEqual(layout["pfioc_ruleset"]["alignment"], 4)
                 self.assertEqual(layout["DIOCGETRULESETS"], 0xC444443A)
                 self.assertEqual(layout["DIOCGETRULESET"], 0xC444443B)
         for broken in [synthetic.replace("#define DIOCGETRULESETS 0xC444443AUL", ""),
@@ -1026,6 +1032,205 @@ exit 1
             self.assertEqual(full.returncode, 0, full.stdout + full.stderr)
             measured = subprocess.run([str(binary)], capture_output=True, text=True, check=True)
             self.assertIsInstance(json.loads(measured.stdout)["pfioc_ruleset"]["from_sdk_header"], bool)
+
+    def test_ruleset_kdk_probe_emits_compiling_mismatches(self):
+        source = REPO / "crates/scupper-darwin/probe/pf-rulesets-kdk.c"
+        net = self.root / "net"
+        net.mkdir()
+        header = net / "pfvar.h"
+        synthetic = ("struct pfioc_ruleset { uint32_t nr; char path[1024]; char name[64]; };\n"
+                     "#define DIOCGETRULESETS 0xC444443AUL\n#define DIOCGETRULESET 0xC444443BUL\n")
+        binary = self.root / "kdk-probe"
+        for mismatch in [False, True]:
+            with self.subTest(mismatch=mismatch):
+                header.write_text(synthetic.replace("path[1024]", "path[1023]") if mismatch else synthetic)
+                compiled = subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(self.root),
+                                           str(source), "-o", str(binary)], capture_output=True, text=True, check=False)
+                self.assertEqual(compiled.returncode, 0, compiled.stderr)
+                measured = subprocess.run([str(binary)], capture_output=True, text=True, check=True)
+                layout = json.loads(measured.stdout)
+                self.assertEqual(layout["pfioc_ruleset"]["layout_source"], "kdk")
+                self.assertEqual(layout["pfioc_ruleset"]["fields"]["name"]["offset"], 1027 if mismatch else 1028)
+                self.assertEqual(layout["pfioc_ruleset"]["fields"]["path"]["array_length"], 1023 if mismatch else 1024)
+        header.write_text(synthetic.replace("#define DIOCGETRULESET 0xC444443BUL", ""))
+        compiled = subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(self.root),
+                                   str(source), "-o", str(binary)], capture_output=True, text=True, check=False)
+        self.assertNotEqual(compiled.returncode, 0)
+
+    def ruleset_abi(self):
+        return json.loads((REPO / "crates/scupper-mac/qualification/goldens/ruleset-abi.json").read_text())
+
+    def test_ruleset_abi_requires_every_evidence_and_metric_field(self):
+        from ruleset_artifacts import validate_ruleset_abi
+        good = self.ruleset_abi()
+
+        def paths(value, prefix=()):
+            if isinstance(value, dict):
+                for key, child in value.items():
+                    yield prefix + (key,)
+                    yield from paths(child, prefix + (key,))
+
+        for path in paths(good):
+            with self.subTest(missing=path):
+                bad = copy.deepcopy(good)
+                parent = bad
+                for key in path[:-1]:
+                    parent = parent[key]
+                del parent[path[-1]]
+                with self.assertRaises((ValueError, KeyError)):
+                    validate_ruleset_abi(bad, "assumption_holds")
+        self.assertEqual(validate_ruleset_abi(good, "assumption_holds"), "assumption_holds")
+
+    def test_ruleset_abi_rejects_invalid_types_enums_and_inconsistencies(self):
+        from ruleset_artifacts import validate_ruleset_abi
+        for path, value in [
+            (("kdk",), "unknown"), (("reference_kind",), "kernel"),
+            (("kdk_reference_kind",), "transcription"), (("arch",), "unknown"),
+            (("sdk_version",), 15), (("cc_version",), ""), (("rustc_version",), []),
+            (("probe_complete",), 1), (("enumeration_complete",), "true"),
+            (("anchors_enumerated",), True), (("anchors_with_children",), -1),
+            (("anchors_with_children",), 3), (("environment_errors",), "failed"),
+            (("pfioc_ruleset", "from_sdk_header"), "false"),
+            (("rust", "size"), 1091), (("reference", "alignment"), True),
+            (("reference", "fields", "name", "array_length"), "64"),
+            (("reference_kind",), "sdk"),
+            (("reference", "fields", "nr", "offset"), 1),
+        ]:
+            with self.subTest(path=path, value=value):
+                bad = self.ruleset_abi()
+                parent = bad
+                for key in path[:-1]:
+                    parent = parent[key]
+                parent[path[-1]] = value
+                with self.assertRaises(ValueError):
+                    validate_ruleset_abi(bad, "assumption_holds")
+
+    def test_ruleset_abi_missing_build_versions_are_optional(self):
+        from ruleset_artifacts import validate_ruleset_abi
+        record = self.ruleset_abi()
+        for key in ["rustc_version", "cc_version", "sdk_version"]:
+            record[key] = None
+            self.assertEqual(validate_ruleset_abi(record, "assumption_holds"), "assumption_holds")
+        record["reference"]["ioctls"]["get_rulesets"] += 1
+        self.assertEqual(validate_ruleset_abi(record, "contract_violation"), "contract_violation")
+
+    def test_ruleset_abi_collection_uses_build_versions_and_does_not_withhold_measurements(self):
+        native = (REPO / "crates/scupper-mac/src/qual/ruleset_abi_native.rs").read_text()
+        for tool in ["RUSTC", "CC", "SDK"]:
+            self.assertIn(f'env!("SCUPPER_ABI_BUILD_{tool}_VERSION")', native)
+        for lookup in ['"--version"', '"--show-sdk-version"', '"/usr/bin/env"']:
+            self.assertNotIn(lookup, native)
+        contracts = (REPO / "crates/scupper-mac/src/qual/contracts.rs").read_text()
+        case = contracts.split('fn descendants(out:', 1)[1].split('fn anchor_lifecycle(', 1)[0]
+        self.assertNotIn('if abi_verdict == Verdict::AssumptionHolds', case)
+        for group in ['optimizer_controls', 'foreign_fixtures', 'descendant_measurements']:
+            self.assertIn(group + '(out,', case)
+        self.assertIn('measurements skipped: platform setup failed', case)
+        skip = contracts.split('            skipped.push(name);', 1)[1].split('            continue;', 1)[0]
+        self.assertIn('coverage.complete = false;', skip)
+
+    def test_ruleset_abi_environment_failures_cannot_hide_mismatches(self):
+        from ruleset_artifacts import validate_ruleset_abi
+        for change in ["probe_complete", "kdk", "environment_errors"]:
+            bad = self.ruleset_abi()
+            bad[change] = {"probe_complete": False, "kdk": "failed", "environment_errors": ["unreadable KDK dir"]}.get(change)
+            with self.subTest(change=change):
+                self.assertEqual(validate_ruleset_abi(bad, "inconclusive"), "inconclusive")
+                with self.assertRaises(ValueError):
+                    validate_ruleset_abi(bad, "assumption_holds")
+                bad["reference"]["ioctls"]["get_rulesets"] += 1
+                self.assertEqual(validate_ruleset_abi(bad, "contract_violation"), "contract_violation")
+                with self.assertRaises(ValueError):
+                    validate_ruleset_abi(bad, "inconclusive")
+        # Malformed output is retained separately; unavailable metrics are null.
+        bad = self.ruleset_abi()
+        bad["probe_complete"] = False
+        bad["reference"]["size"] = bad["pfioc_ruleset"]["size"] = None
+        self.assertEqual(validate_ruleset_abi(bad, "inconclusive"), "inconclusive")
+        bad["reference"]["ioctls"]["get_ruleset"] += 1
+        self.assertEqual(validate_ruleset_abi(bad, "contract_violation"), "contract_violation")
+        # A failed command with no parseable layout still has every schema key.
+        empty = self.ruleset_abi()
+
+        def unavailable(value):
+            return {key: unavailable(child) if isinstance(child, dict) else None
+                    for key, child in value.items()}
+
+        empty["reference"] = unavailable(empty["reference"])
+        empty["pfioc_ruleset"].update({key: empty["reference"][key] for key in ["size", "alignment", "fields"]})
+        empty["pfioc_ruleset"].update(from_sdk_header=None, layout_source=None)
+        empty["probe_complete"] = False
+        empty["environment_errors"] = ["probe output was not JSON"]
+        self.assertEqual(validate_ruleset_abi(empty, "inconclusive"), "inconclusive")
+
+    def test_ruleset_abi_kdk_outcomes_and_matching_build_selection(self):
+        from ruleset_artifacts import validate_ruleset_abi
+        record = self.ruleset_abi()
+        other = {"build": "24D60", "path": "/Library/Developer/KDKs/KDK_15.3_24D60.kdk"}
+        selected = {"build": "24H232", "path": "/Library/Developer/KDKs/KDK_15.7_24H232.kdk"}
+        record["kdk_selection"]["installed"] = [other]
+        self.assertEqual(validate_ruleset_abi(record, "assumption_holds"), "assumption_holds")
+        record["kdk_selection"]["installed"].append(selected)
+        with self.assertRaises(ValueError):
+            validate_ruleset_abi(record, "assumption_holds")
+        record["kdk_selection"]["selected"] = selected
+        record["kdk_selection"]["header"] = selected["path"] + "/System/Library/Frameworks/Kernel.framework/Headers/net/pfvar.h"
+        record["kdk_reference"] = copy.deepcopy(record["reference"])
+        record["kdk"] = "match"
+        self.assertEqual(validate_ruleset_abi(record, "assumption_holds"), "assumption_holds")
+        record["kdk_reference"]["fields"]["path"]["offset"] = 5
+        with self.assertRaises(ValueError):
+            validate_ruleset_abi(record, "assumption_holds")
+        record["kdk"] = "mismatch"
+        record["environment_errors"] = ["SDK version unavailable"]
+        record["sdk_version"] = None
+        self.assertEqual(validate_ruleset_abi(record, "contract_violation"), "contract_violation")
+        with self.assertRaises(ValueError):
+            validate_ruleset_abi(record, "inconclusive")
+        del record["kdk_reference"]["fields"]["name"]["array_length"]
+        with self.assertRaises(ValueError):
+            validate_ruleset_abi(record, "contract_violation")
+
+    def test_ruleset_abi_checker_requires_record_and_checks_verdict(self):
+        case = dict(self.result, case="Q-DESCENDANTS")
+        self.write_json("Q-DESCENDANTS.json", case)
+        self.assertEqual(self.check().returncode, 1)
+        record = self.ruleset_abi()
+        for verdict, accepted in [("assumption_holds", True), ("inconclusive", True)]:
+            self.write_json("Q-SMOKE.json", self.result)
+            self.write_json("verdicts.json", [self.result])
+            self.write_json("Q-DESCENDANTS.json", dict(case, verdict=verdict))
+            self.write_json("descendant-abi.json", record)
+            self.assertEqual(self.check().returncode, 0 if accepted else 1)
+        record["reference"]["ioctls"]["get_ruleset"] += 1
+        self.write_json("descendant-abi.json", record)
+        self.write_json("Q-DESCENDANTS.json", dict(case, verdict="inconclusive"))
+        self.assertEqual(self.check().returncode, 1)
+        self.write_json("Q-SMOKE.json", self.result)
+        self.write_json("verdicts.json", [self.result])
+        self.write_json("Q-DESCENDANTS.json", dict(case, verdict="contract_violation"))
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_ruleset_abi_coverage_is_factual_and_does_not_change_verdict(self):
+        from ruleset_artifacts import validate_ruleset_abi
+        for enumerated, with_children, complete in [(0, 0, False), (2, 0, True), (2, 1, True), (2, 1, False)]:
+            record = self.ruleset_abi()
+            record.update(anchors_enumerated=enumerated, anchors_with_children=with_children,
+                          enumeration_complete=complete)
+            self.assertEqual(validate_ruleset_abi(record, "assumption_holds"), "assumption_holds")
+
+    def test_ruleset_abi_complete_enumeration_requires_fixture_anchors(self):
+        from ruleset_artifacts import validate_ruleset_abi
+        record = self.ruleset_abi()
+        record.update(anchors_enumerated=0, anchors_with_children=0, enumeration_complete=True)
+        with self.assertRaises(ValueError):
+            validate_ruleset_abi(record, "assumption_holds")
+
+    def test_ruleset_abi_source_excerpt_checksum(self):
+        from ruleset_artifacts import PROVENANCE
+        excerpt = (REPO / "crates/scupper-darwin/probe/pfioc-ruleset-xnu-11215.81.4.txt").read_bytes()
+        self.assertNotIn(b"\r", excerpt)
+        self.assertEqual(hashlib.sha256(excerpt).hexdigest(), PROVENANCE["struct_checksum"])
 
     def test_anchor_state_issues_cannot_bypass_continuation_or_verdict_guard(self):
         source = (REPO / "crates/scupper-mac/src/qual/contracts.rs").read_text()

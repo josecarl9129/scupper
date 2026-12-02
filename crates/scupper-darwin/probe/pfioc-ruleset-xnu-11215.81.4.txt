@@ -1,0 +1,5 @@
+struct pfioc_ruleset {
+	u_int32_t        nr;
+	char             path[MAXPATHLEN];
+	char             name[PF_ANCHOR_NAME_SIZE];
+};

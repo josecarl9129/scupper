@@ -49,6 +49,8 @@ mod desc_controls;
 mod pf;
 #[path = "resources.rs"]
 mod resources;
+#[path = "ruleset_abi_native.rs"]
+mod ruleset_abi;
 #[path = "store.rs"]
 mod store;
 #[path = "tool.rs"]

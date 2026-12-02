@@ -6,8 +6,12 @@ from pathlib import Path
 import re
 import sys
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from desc_artifacts import validate_desc_rows, validate_hidden_rows
 from flush_artifacts import validate_flush_outcomes
+from ruleset_artifacts import validate_ruleset_abi
 
 root = Path(sys.argv[1])
 
@@ -195,6 +199,15 @@ else:
                     identity_errors.append("executed wireguard-go hash differs from stage")
         except (OSError, ValueError, KeyError, TypeError) as error:
             identity_errors.append(f"invalid capability identity evidence: {error}")
+    abi_case = root / "Q-DESCENDANTS.json"
+    abi_record = root / "descendant-abi.json"
+    if abi_case.exists() or abi_record.exists():
+        try:
+            verdict = json.loads(abi_case.read_text())["verdict"]
+            validate_ruleset_abi(json.loads(abi_record.read_text()), verdict)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            identity_errors.append(f"Q-DESCENDANTS: invalid ruleset ABI evidence: {error}")
+
     for case, artifact, bounds in [("Q-DESC-CLASSES", "desc-classes.json", False),
                                     ("Q-DESC-BOUNDS", "desc-bounds.json", True),
                                     ("Q-DESC-COUNT", "desc-count.json", True)]:

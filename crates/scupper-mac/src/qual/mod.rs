@@ -43,6 +43,10 @@ mod resources;
 #[cfg(any(target_os = "macos", test))]
 mod restore_check;
 #[cfg(any(target_os = "macos", test))]
+mod ruleset_abi;
+#[cfg(any(target_os = "macos", test))]
+mod ruleset_kdk;
+#[cfg(any(target_os = "macos", test))]
 mod store_check;
 pub use model::{Case, CaseResult, Evidence, Manifest, Verdict, redact};
 

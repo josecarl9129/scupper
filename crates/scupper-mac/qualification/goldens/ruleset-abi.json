@@ -1,0 +1,109 @@
+{
+  "xnu_tag": "xnu-11215.81.4",
+  "xnu_commit": "d4514f0bc1d3f944c22d92e68b646ac3fb40d452",
+  "provenance": {
+    "relationship": "verified_against",
+    "file": "bsd/net/pfvar.h",
+    "lines": "2018-2022",
+    "checksum_algorithm": "sha256-lf",
+    "struct_checksum": "fc0aa269811fe1ab2c0ee3cfdf681a0e38d102da1153ceb48e97ea85c4617602"
+  },
+  "arch": "aarch64",
+  "sdk_version": "15.5",
+  "cc_version": "Apple clang version 17.0.0",
+  "rustc_version": "rustc 1.99.1",
+  "probe_complete": true,
+  "reference_kind": "transcription",
+  "reference": {
+    "size": 1092,
+    "alignment": 4,
+    "fields": {
+      "nr": {
+        "offset": 0,
+        "size": 4,
+        "alignment": 4
+      },
+      "path": {
+        "offset": 4,
+        "size": 1024,
+        "alignment": 1,
+        "array_length": 1024
+      },
+      "name": {
+        "offset": 1028,
+        "size": 64,
+        "alignment": 1,
+        "array_length": 64
+      }
+    },
+    "ioctls": {
+      "get_rulesets": 3292808250,
+      "get_ruleset": 3292808251
+    }
+  },
+  "rust": {
+    "size": 1092,
+    "alignment": 4,
+    "fields": {
+      "nr": {
+        "offset": 0,
+        "size": 4,
+        "alignment": 4
+      },
+      "path": {
+        "offset": 4,
+        "size": 1024,
+        "alignment": 1,
+        "array_length": 1024
+      },
+      "name": {
+        "offset": 1028,
+        "size": 64,
+        "alignment": 1,
+        "array_length": 64
+      }
+    },
+    "ioctls": {
+      "get_rulesets": 3292808250,
+      "get_ruleset": 3292808251
+    }
+  },
+  "pfioc_ruleset": {
+    "from_sdk_header": false,
+    "layout_source": "xnu-published-pin",
+    "size": 1092,
+    "alignment": 4,
+    "fields": {
+      "nr": {
+        "offset": 0,
+        "size": 4,
+        "alignment": 4
+      },
+      "path": {
+        "offset": 4,
+        "size": 1024,
+        "alignment": 1,
+        "array_length": 1024
+      },
+      "name": {
+        "offset": 1028,
+        "size": 64,
+        "alignment": 1,
+        "array_length": 64
+      }
+    }
+  },
+  "kdk": "absent",
+  "kdk_reference_kind": "kdk",
+  "kdk_reference": null,
+  "kdk_selection": {
+    "running_build": "24H232",
+    "installed": [],
+    "selected": null,
+    "header": null
+  },
+  "environment_errors": [],
+  "anchors_enumerated": 2,
+  "anchors_with_children": 0,
+  "enumeration_complete": true
+}

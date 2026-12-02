@@ -1,6 +1,17 @@
 //! Read-only `pfioc_ruleset` layout pin against XNU-published constants.
 //! Apple XNU `bsd/net/pfvar.h`: `nr`, `path[MAXPATHLEN]`, `name[PF_ANCHOR_NAME_SIZE]`.
-//! <https://github.com/apple-oss-distributions/xnu/blob/main/bsd/net/pfvar.h>
+//! <https://github.com/apple-oss-distributions/xnu/blob/xnu-11215.81.4/bsd/net/pfvar.h#L2018-L2022>
+/// Immutable source checked against this mirror; original transcription source is unknown.
+#[cfg(any(feature = "qualification", test))]
+pub const PF_RULESET_PROVENANCE: [&str; 7] = [
+    "verified_against",
+    "xnu-11215.81.4",
+    "d4514f0bc1d3f944c22d92e68b646ac3fb40d452",
+    "bsd/net/pfvar.h",
+    "2018-2022",
+    "sha256-lf",
+    "fc0aa269811fe1ab2c0ee3cfdf681a0e38d102da1153ceb48e97ea85c4617602",
+];
 #[repr(C)]
 pub(crate) struct Request {
     pub nr: u32,
@@ -13,8 +24,33 @@ pub(crate) const FIELDS: [usize; 3] = [
     std::mem::offset_of!(Request, path),
     std::mem::offset_of!(Request, name),
 ];
-pub(crate) const GET_RULESETS: u32 = 0xC444_443A;
-pub(crate) const GET_RULESET: u32 = 0xC444_443B;
+const IOC_INOUT: u32 = 0xc000_0000;
+const IOCPARM_MASK: u32 = 0x1fff;
+const fn iowr(group: u32, num: u32, size: u32) -> u32 {
+    IOC_INOUT | ((size & IOCPARM_MASK) << 16) | (group << 8) | num
+}
+// The const assertion below bounds SIZE to IOCPARM_MASK before this narrowing.
+#[allow(clippy::cast_possible_truncation)]
+const IOCTL_SIZE: u32 = SIZE as u32;
+pub(crate) const GET_RULESETS: u32 = iowr(b'D' as u32, 58, IOCTL_SIZE);
+pub(crate) const GET_RULESET: u32 = iowr(b'D' as u32, 59, IOCTL_SIZE);
+const ZERO: Request = Request {
+    nr: 0,
+    path: [0; 1024],
+    name: [0; 64],
+};
+pub(crate) const ALIGNMENT: usize = std::mem::align_of::<Request>();
+pub(crate) const FIELD_SIZES: [usize; 3] = [
+    std::mem::size_of_val(&ZERO.nr),
+    std::mem::size_of_val(&ZERO.path),
+    std::mem::size_of_val(&ZERO.name),
+];
+pub(crate) const FIELD_ALIGNMENTS: [usize; 3] = [
+    std::mem::align_of_val(&ZERO.nr),
+    std::mem::align_of_val(&ZERO.path),
+    std::mem::align_of_val(&ZERO.name),
+];
+pub(crate) const ARRAY_LENGTHS: [usize; 2] = [ZERO.path.len(), ZERO.name.len()];
 impl Request {
     pub fn new(path: &str) -> Option<Self> {
         if path.len() >= 1024 || path.as_bytes().contains(&0) {
@@ -83,7 +119,14 @@ pub(crate) fn enumerate(
     Ok(Some(names.into_iter().collect()))
 }
 const _: () = {
+    assert!(SIZE <= IOCPARM_MASK as usize);
+    assert!(GET_RULESETS == 0xC444_443A);
+    assert!(GET_RULESET == 0xC444_443B);
     assert!(SIZE == 1092);
+    assert!(ALIGNMENT == 4);
+    assert!(FIELD_SIZES[0] == 4 && FIELD_SIZES[1] == 1024 && FIELD_SIZES[2] == 64);
+    assert!(FIELD_ALIGNMENTS[0] == 4 && FIELD_ALIGNMENTS[1] == 1 && FIELD_ALIGNMENTS[2] == 1);
+    assert!(ARRAY_LENGTHS[0] == 1024 && ARRAY_LENGTHS[1] == 64);
     assert!(FIELDS[0] == 0 && FIELDS[1] == 4 && FIELDS[2] == 1028);
 };
 #[cfg(test)]
@@ -215,6 +258,15 @@ mod tests {
     }
     #[test]
     fn xnu_published_layout_pin_and_darwin_ioctl_encoding() {
+        assert_eq!(iowr(u32::from(b'D'), 58, 1092), 0xC444_443A);
+        assert_eq!(iowr(u32::from(b'D'), 59, 1092), 0xC444_443B);
+        for num in [58, 59] {
+            assert_ne!(
+                iowr(u32::from(b'D'), num, 1091),
+                iowr(u32::from(b'D'), num, 1092)
+            );
+        }
+        assert_eq!(PF_RULESET_PROVENANCE[0], "verified_against");
         assert_eq!(SIZE, 1092);
         assert_eq!(std::mem::align_of::<Request>(), 4);
         assert_eq!(FIELDS, [0, 4, 1028]);

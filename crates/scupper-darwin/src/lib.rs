@@ -55,7 +55,12 @@ mod tests {
 
 #[cfg(all(target_os = "macos", feature = "qualification"))]
 pub use sys::{
-    DIOCGETRULESET, DIOCGETRULESETS, PF_RULESET_FIELDS, PF_RULESET_SIZE, proc_control, proc_fds,
-    proc_socket_fds, qual_inheritable_fd, qual_ipv4_bound_interface, qual_pf_rulesets,
-    qual_pf_rulesets_with_cap, qual_sigchld_refusals, qual_signal_kill, spawn_signal_probe,
+    DIOCGETRULESET, DIOCGETRULESETS, PF_RULESET_ALIGNMENT, PF_RULESET_ARRAY_LENGTHS,
+    PF_RULESET_FIELD_ALIGNMENTS, PF_RULESET_FIELD_SIZES, PF_RULESET_FIELDS, PF_RULESET_SIZE,
+    proc_control, proc_fds, proc_socket_fds, qual_inheritable_fd, qual_ipv4_bound_interface,
+    qual_pf_rulesets, qual_pf_rulesets_with_cap, qual_sigchld_refusals, qual_signal_kill,
+    spawn_signal_probe,
 };
+
+#[cfg(all(target_os = "macos", feature = "qualification"))]
+pub use pf_rulesets::PF_RULESET_PROVENANCE;

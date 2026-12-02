@@ -1,6 +1,9 @@
 /* Compare net/pfvar.h with XNU-published layout/ioctl constants.
  * Public SDKs may omit the private header; then this is only an in-tree layout pin.
- * Source: apple-oss-distributions/xnu bsd/net/pfvar.h, pfioc_ruleset and ioctls. */
+ * Verified against xnu-11215.81.4, commit d4514f0bc1d3f944c22d92e68b646ac3fb40d452,
+ * bsd/net/pfvar.h:2018-2022. SHA256 of exact lines (LF):
+ * fc0aa269811fe1ab2c0ee3cfdf681a0e38d102da1153ceb48e97ea85c4617602.
+ * Original transcription source is unknown. */
 #include <sys/param.h>
 #if __has_include(<net/pfvar.h>)
 #define SCUPPER_RULESET_FROM_SDK "true"
@@ -35,14 +38,6 @@ _Static_assert(offsetof(struct pfioc_ruleset, path) == 4, "XNU ruleset path pin"
 _Static_assert(offsetof(struct pfioc_ruleset, name) == 1028, "XNU ruleset name pin");
 _Static_assert(DIOCGETRULESETS == 0xC444443AUL, "XNU getrulesets ioctl pin");
 _Static_assert(DIOCGETRULESET == 0xC444443BUL, "XNU getruleset ioctl pin");
-static void ruleset_layout(void) {
-    printf("\"pfioc_ruleset\":{\"from_sdk_header\":%s,\"layout_source\":\"%s\",\"size\":%zu,"
-           "\"fields\":{\"nr\":%zu,\"path\":%zu,\"name\":%zu}},"
-           "\"DIOCGETRULESETS\":%lu,\"DIOCGETRULESET\":%lu,",
-           SCUPPER_RULESET_FROM_SDK, SCUPPER_RULESET_LAYOUT_SOURCE,
-           sizeof(struct pfioc_ruleset),
-           offsetof(struct pfioc_ruleset, nr),
-           offsetof(struct pfioc_ruleset, path),
-           offsetof(struct pfioc_ruleset, name),
-           (unsigned long)DIOCGETRULESETS, (unsigned long)DIOCGETRULESET);
-}
+_Static_assert(sizeof(((struct pfioc_ruleset *)0)->path) == 1024, "MAXPATHLEN pin");
+_Static_assert(sizeof(((struct pfioc_ruleset *)0)->name) == 64, "PF_ANCHOR_NAME_SIZE pin");
+#include "pf-rulesets-values.h"

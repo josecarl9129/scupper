@@ -1623,16 +1623,28 @@ pub fn qual_ipv4_bound_interface(fd: std::os::fd::BorrowedFd<'_>, index: u32) ->
     }
 }
 
-/// Qualification-only XNU-published layout pin: `pfioc_ruleset` request size.
+/// Production XNU-published layout pin: `pfioc_ruleset` request size.
 #[cfg(feature = "qualification")]
 pub const PF_RULESET_SIZE: usize = crate::pf_rulesets::SIZE;
-/// Qualification-only XNU-published layout pin: nr/path/name offsets.
+/// Production XNU-published layout pin: nr/path/name offsets.
 #[cfg(feature = "qualification")]
 pub const PF_RULESET_FIELDS: [usize; 3] = crate::pf_rulesets::FIELDS;
-/// Darwin DIOCGETRULESETS (qualification only).
+/// Production request alignment, exposed for qualification comparisons.
+#[cfg(feature = "qualification")]
+pub const PF_RULESET_ALIGNMENT: usize = crate::pf_rulesets::ALIGNMENT;
+/// Production nr/path/name field sizes, exposed for qualification comparisons.
+#[cfg(feature = "qualification")]
+pub const PF_RULESET_FIELD_SIZES: [usize; 3] = crate::pf_rulesets::FIELD_SIZES;
+/// Production nr/path/name field alignments, exposed for qualification comparisons.
+#[cfg(feature = "qualification")]
+pub const PF_RULESET_FIELD_ALIGNMENTS: [usize; 3] = crate::pf_rulesets::FIELD_ALIGNMENTS;
+/// Production `MAXPATHLEN`/`PF_ANCHOR_NAME_SIZE` array lengths.
+#[cfg(feature = "qualification")]
+pub const PF_RULESET_ARRAY_LENGTHS: [usize; 2] = crate::pf_rulesets::ARRAY_LENGTHS;
+/// Darwin DIOCGETRULESETS (also used by the production census).
 #[cfg(feature = "qualification")]
 pub const DIOCGETRULESETS: u32 = crate::pf_rulesets::GET_RULESETS;
-/// Darwin DIOCGETRULESET (qualification only).
+/// Darwin DIOCGETRULESET (also used by the production census).
 #[cfg(feature = "qualification")]
 pub const DIOCGETRULESET: u32 = crate::pf_rulesets::GET_RULESET;
 

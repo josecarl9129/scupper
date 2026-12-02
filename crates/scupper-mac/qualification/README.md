@@ -454,19 +454,63 @@ root absence authority; the production adapter path remains exactly two componen
 Fixture cleanup skips kernel-proven missing targets and verifies the entire disposable root.
 Length-sample cleanup reads only its exact paths; Q-RESTORE verifies the whole tree.
 The restore budget counts these distinct targets as well as adapter-anchor rows.
-The Rust ruleset ABI check is a layout pin against XNU-published constants:
-size 1092, nr/path/name offsets 0/4/1028, and ioctl numbers
-0xC444443A / 0xC444443B. It is not independent SDK verification. The C probe
-uses `net/pfvar.h` when available and otherwise compiles an explicitly labelled
-in-tree mirror of the XNU-published layout. Both branches assert the size, field
-offsets, alignment and ioctl numbers above. A present header with missing ioctls
-or a contradictory layout still fails compilation. The CI `cc -std=c11 -Wall
--Wextra -Werror -v ... 2>&1 | tee ...` pipeline can therefore compile with public
-SDKs that omit this private header.
-`descendant-abi.json` retains `from_sdk_header:true|false` and `layout_source`.
-Q-DESCENDANTS records the flag in its successful detail instead of requiring true.
-The false branch is an "XNU-published layout pin, not SDK-verified"; compiling the
-mirror never establishes SDK verification.
+The production ruleset request mirror has compile-time assertions for size 1092,
+nr/path/name offsets 0/4/1028, struct and field alignments, field sizes, and
+MAXPATHLEN/PF_ANCHOR_NAME_SIZE array lengths 1024/64. Darwin `_IOWR` computes
+both ioctl constants from the request size, with assertions for 0xC444443A/B and
+the IOCPARM_MASK limit. The mirror is `verified_against` XNU tag
+`xnu-11215.81.4`, commit `d4514f0bc1d3f944c22d92e68b646ac3fb40d452`,
+`bsd/net/pfvar.h` lines 2018–2022. The exact LF source excerpt is retained in
+`scupper-darwin/probe/pfioc-ruleset-xnu-11215.81.4.txt`; its SHA256 is
+`fc0aa269811fe1ab2c0ee3cfdf681a0e38d102da1153ceb48e97ea85c4617602`.
+The original transcription source is unknown.
+
+The C probe uses `net/pfvar.h` when available and otherwise compiles the labelled
+transcription. Both branches assert the layout and ioctl pins. A present SDK
+header with missing ioctls or contradictory values fails compilation. The CI
+`cc -std=c11 -Wall -Wextra -Werror -v ... 2>&1 | tee ...` pipeline supports
+public SDKs that omit this private header. `descendant-abi.json` retains
+`pfioc_ruleset.from_sdk_header` and `layout_source`, with `reference_kind`
+(`sdk` or `transcription`), separate `reference` and `rust` values for every
+compared metric, XNU provenance and architecture. The build script embeds the
+SDK version from `xcrun --show-sdk-version`, `/usr/bin/cc --version` and
+`$RUSTC -Vv` when the harness is built. The runtime harness never looks up
+versions. Unavailable versions are null and do not affect the verdict. Raw
+probe commands and output are retained. A transcription is not SDK verification.
+`goldens/ruleset-abi.json` is a synthetic portable validator fixture.
+
+The optional KDK check reads `/Library/Developer/KDKs`, records all installed
+builds/paths, and selects a KDK whose build equals `kern.osversion` (first path
+in sorted order when several match). No directory or no matching build yields
+`kdk: absent`; the latter retains the installation list. An unreadable directory,
+unreadable selected header, failed compile or incomplete probe yields `failed`.
+A compiling KDK probe emits values without pin assertions; `kdk_reference_kind`
+is `kdk` and `kdk_reference` holds the independently measured values. A difference
+from Rust yields `mismatch` and ContractViolation, including when another step
+fails. Complete equality yields `match`. Malformed output and `failed` yield
+Inconclusive for the ABI result; `absent` alone is acceptable. The optimizer
+controls, foreign fixtures and descendant measurements run regardless of the ABI
+result. Their checks retain their own verdicts: any violation wins, followed by
+Inconclusive, then AssumptionHolds. Case detail records the groups attempted and
+any platform setup failure that prevented them.
+
+The selected header path
+`<KDK>/System/Library/Frameworks/Kernel.framework/Headers/net/pfvar.h` and the
+corresponding `-I` include directory are unverified on a real KDK. A KDK may omit
+this header, and that include directory may shadow SDK system headers. The
+compiled probe executes as root and trusts the installed KDK files on a developer
+Mac. A native KDK run is still needed to verify this path and include behavior.
+
+`anchors_enumerated` counts distinct existing fixture anchors at or below each
+measured fixture parent with a stable complete kernel census. The root,
+`scupper-qual` and `scupper-qual/children` are excluded. `anchors_with_children`
+counts those paths observed with at least one child in any such census.
+`enumeration_complete` records whether the inventory measurements all completed;
+a skipped fixture, including the skipped multiline inline fixture on known builds,
+sets it to false. Partial counts are retained on failure or a skip. A complete
+enumeration requires at least one fixture anchor. Repeated visits count once, and proven
+missing paths do not count as existing anchors. These fields do not alter verdicts.
+
 Every discovered path gets class reads before and after each scoped flush.
 Paths with any `_`-prefixed component are read but never flushed by the harness.
 Configured underscore paths report `unremovable _-anchor content: <path>`.
