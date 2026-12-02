@@ -361,7 +361,18 @@ impl<P: Platform> Engine<P> {
             }
             Step::RemoveAnchor => {
                 self.verified_enforcement = false;
-                self.platform.remove_anchor(d)?;
+                let result = self.platform.remove_anchor(d);
+                self.leave_anchor_foreign = match &result {
+                    Err(SysError::ForeignAnchorContent(class))
+                        if self.machine.durable().leaving
+                            || self.machine.durable().leave_requested
+                            || self.mode == Mode::Stuck && self.emergency_revoked =>
+                    {
+                        Some(*class)
+                    }
+                    _ => None,
+                };
+                result?;
                 self.confirm_cleanup_fence()?;
                 completed()
             }

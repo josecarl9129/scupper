@@ -3652,7 +3652,9 @@ record and Normal mode. Pre-tunnel proofs report progress only.
 Hold, PersistBlocked, Stuck, Starting/uncommitted helper, overflow, open fences
 and survivors mask Protected.
 Status text includes `state untrusted: run leave`, `containment attempted;
-safety unproven`, `leaving: <item>`, `left`, and the two qualified Left texts
+safety unproven`, `leaving: <item>`,
+`leaving: anchor blocked: foreign <c> configuration in <path>; the helper cannot remove it; restarting the Mac clears the current kernel configuration, but whatever created it may recreate it`,
+`left`, and the two qualified Left texts
 above. Observation reasons display with `verification failure: `. PersistBlocked's
 enforcement reason is `storage failing`, `storage failing; pf reference cannot
 be reserved` when still observed disabled, or `storage missing: reinstall` when

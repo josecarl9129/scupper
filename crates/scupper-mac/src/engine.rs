@@ -311,6 +311,8 @@ pub struct Engine<P: Platform> {
     unexposed_acquires: Vec<u64>,
     left_verified: bool,
     leave_item: Option<&'static str>,
+    // Display only: latest anchor-removal result for this Leave, never persisted.
+    leave_anchor_foreign: Option<platform::ForeignClass>,
     next_leave: u64,
     leave_delay: u64,
     leave_unknown: bool,
@@ -534,6 +536,7 @@ impl<P: Platform> Engine<P> {
             unexposed_acquires: Vec::new(),
             left_verified: false,
             leave_item: None,
+            leave_anchor_foreign: None,
             next_leave: 0,
             leave_delay: 0,
             leave_unknown: false,
@@ -1760,7 +1763,15 @@ impl<P: Platform> Engine<P> {
             || self.machine.durable().leave_requested
             || self.stuck_leave.is_some()
         {
-            format!("leaving: {}", self.leave_item.unwrap_or("cleanup"))
+            // Cleanup retries indefinitely with 1, 2, 4, ... second delays capped at 60 seconds.
+            if let Some(class) = self.leave_anchor_foreign {
+                format!(
+                    "leaving: anchor blocked: foreign {class} configuration in {}; the helper cannot remove it; restarting the Mac clears the current kernel configuration, but whatever created it may recreate it",
+                    self.platform.anchor_path()
+                )
+            } else {
+                format!("leaving: {}", self.leave_item.unwrap_or("cleanup"))
+            }
         } else if self.emergency_last_load_at.is_some()
             && !matches!(&enforcement, Verdict::Protected(_))
             && !self.status_emergency_verified(clock, &mutation_fence)

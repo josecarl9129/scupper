@@ -17,6 +17,13 @@ wg-quick `connect` and `disconnect` commands have been retired.
 
 The kernel lab is [cargo xtask leaktest](lab/README.md).
 
+For the macOS helper, a Leave blocked by foreign pf content reports
+`leaving: anchor blocked: foreign <c> configuration in <path>; the helper cannot remove it; restarting the Mac clears the current kernel configuration, but whatever created it may recreate it`.
+The helper retries cleanup indefinitely with delays of 1, 2, 4, … seconds capped
+at 60 seconds. After an Unknown result it retries immediately once the tool
+fence closes; a repeated Leave request resets the backoff. Leave stays incomplete
+until cleanup is verified.
+
 ## License
 
 Licensed under either of

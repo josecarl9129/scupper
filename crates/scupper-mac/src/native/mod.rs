@@ -701,6 +701,10 @@ fn decode(record: &scupper_darwin::KProc) -> Result<ProcInfo, ProcessError> {
 }
 
 impl Platform for NativePlatform {
+    fn anchor_path(&self) -> &str {
+        self.paths.anchor_path()
+    }
+
     fn child_path(&self) -> &Path {
         &self.child_pin
     }

@@ -392,6 +392,9 @@ pub trait Platform {
     /// THE single source for tunnel spawning, pin checks and owned/orphan classification.
     fn child_path(&self) -> &Path;
 
+    /// Owned pf anchor path, for status diagnostics.
+    fn anchor_path(&self) -> &str;
+
     /// Qualification/test trace of verification kind and result offered for publication.
     #[cfg(any(test, feature = "qualification"))]
     fn trace_verification(

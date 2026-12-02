@@ -324,6 +324,9 @@ pub struct FakePlatform {
     /// Exact anchor read failure for error propagation regression tests.
     #[cfg(test)]
     pub anchor_read_error: Option<SysError>,
+    /// Exact anchor removal failure for status propagation tests.
+    #[cfg(test)]
+    pub anchor_remove_error: Option<SysError>,
 
     /// Optional complete method audit, independent of the model's effect log.
     pub method_trace: Option<std::cell::RefCell<Vec<&'static str>>>,
@@ -600,6 +603,8 @@ impl FakePlatform {
             anchor_readback_raw: None,
             #[cfg(test)]
             anchor_read_error: None,
+            #[cfg(test)]
+            anchor_remove_error: None,
 
             method_trace: None,
             #[cfg(any(test, feature = "qualification"))]
@@ -1860,6 +1865,10 @@ impl FakePlatform {
 }
 
 impl Platform for FakePlatform {
+    fn anchor_path(&self) -> &'static str {
+        "test.owned/anchor"
+    }
+
     fn child_path(&self) -> &Path {
         &self.child_path
     }
@@ -2980,6 +2989,11 @@ impl Platform for FakePlatform {
         Ok(())
     }
     fn remove_anchor(&mut self, deadline: Deadline) -> Result<(), SysError> {
+        #[cfg(test)]
+        if let Some(error) = self.anchor_remove_error.clone() {
+            self.begin(Call::RemoveAnchor);
+            return Err(error);
+        }
         if let Some(trace) = &self.method_trace {
             trace.borrow_mut().push("remove_anchor");
         }

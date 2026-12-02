@@ -286,6 +286,7 @@ impl<P: Platform> Engine<P> {
         }
         self.left_verified = false;
         self.leave_item = None;
+        self.leave_anchor_foreign = None;
         self.next_leave = 0;
         self.leave_delay = 0;
         if self.mode != Mode::Stuck {
