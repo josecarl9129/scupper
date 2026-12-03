@@ -36,7 +36,7 @@ pub enum Capability {
 }
 
 /// Native handoff support, shared by the suite and qualification reporting.
-pub const NATIVE_UTUN_HANDOFF: Capability = Capability::Unavailable;
+pub const NATIVE_UTUN_HANDOFF: Capability = Capability::Available;
 
 impl Capability {
     /// Qualification detail for this contract's actual capability.
@@ -69,14 +69,15 @@ fn counted_utun_contract(
 }
 
 #[test]
-fn native_utun_handoff_skipped_one_contract() {
+fn native_utun_handoff_runs_without_skipping() {
+    let mut ran = false;
     let counts = counted_utun_contract(NATIVE_UTUN_HANDOFF, || {
-        panic!("unavailable contract must not execute")
+        ran = true;
+        Ok(())
     })
     .unwrap();
-    assert_eq!(counts.skipped, 1);
-    assert!(NATIVE_UTUN_HANDOFF.utun_detail().contains("partial:"));
-    assert!(NATIVE_UTUN_HANDOFF.utun_detail().contains("skipped"));
+    assert!(ran);
+    assert_eq!(counts.skipped, 0);
 }
 
 #[test]

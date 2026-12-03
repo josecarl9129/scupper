@@ -636,10 +636,24 @@ mod process_tests {
 pub const P_TRANSLATED: i32 = crate::rules::P_TRANSLATED;
 const _: () = assert!(std::mem::offset_of!(KinfoProc, flags) == 32);
 
-use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+
+static SPAWN_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Exclude every helper spawn while a new descriptor is made close-on-exec.
+/// All native spawns and qualification Command spawns take this same guard.
+/// Never hold it across a call to another guarded operation.
+#[must_use = "hold the guard until inheritable descriptors are close-on-exec"]
+pub fn spawn_guard() -> std::sync::MutexGuard<'static, ()> {
+    SPAWN_SERIAL
+        .lock()
+        .unwrap_or_else(|_| std::process::abort())
+}
 
 /// Fixed environment for every native spawn; never inherits the caller's env.
 pub const SPAWN_ENV: [&str; 2] = ["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"];
+/// Foreground fd-3 launch environment; tools never receive the utun setting.
+pub const UTUN_ENV: [&str; 3] = [SPAWN_ENV[0], SPAWN_ENV[1], "WG_TUN_FD=3"];
 /// Explicit fd handoff, borrowed until synchronous spawn returns.
 pub struct FdAction<'a> {
     /// Open source descriptor.
@@ -711,8 +725,8 @@ impl Spawned {
     ///
     /// # Errors
     /// Non-sockets, short reads and libproc errors fail closed.
-    pub fn control_socket(&self, fd: i32) -> Result<Option<ControlSocket>, Errno> {
-        read_control(self.pid(), fd)
+    pub fn socket_so(&self, fd: i32) -> Result<SocketSo, Errno> {
+        read_socket_so(self.pid(), fd)
     }
     /// Observe an `AF_UNIX` stream listener through this owned-child capability.
     ///
@@ -771,11 +785,11 @@ pub fn spawn(
     spawn_inner(path, argv, &SPAWN_ENV, fds)
 }
 
-/// A reviewed, compile-time argv/environment pair for a foreground executable.
+/// A borrowed argument vector and fixed environment for a foreground executable.
 /// Tool launches always use the separate fixed `SPAWN_ENV` environment.
-pub struct Launch {
-    /// Fixed argument vector, including argv[0].
-    pub argv: &'static [&'static str],
+pub struct Launch<'a> {
+    /// Arguments, including argv[0], kept alive through synchronous spawn.
+    pub argv: &'a [&'a str],
     /// Fixed environment; no caller environment is inherited.
     pub env: &'static [&'static str],
 }
@@ -785,11 +799,12 @@ pub struct Launch {
 /// Same validation and owned-child semantics as `spawn`.
 pub fn spawn_launch(
     path: &std::path::Path,
-    launch: &Launch,
+    launch: &Launch<'_>,
     fds: &[FdAction<'_>],
 ) -> Result<Spawned, Errno> {
     spawn_inner(path, launch.argv, launch.env, fds)
 }
+#[allow(clippy::too_many_lines)] // Keep synchronous spawn ownership and SDK lifetimes together.
 fn spawn_inner(
     path: &std::path::Path,
     argv: &[&str],
@@ -797,6 +812,7 @@ fn spawn_inner(
     fds: &[FdAction<'_>],
 ) -> Result<Spawned, Errno> {
     use std::os::unix::ffi::OsStrExt;
+    let _spawn_guard = spawn_guard();
     check_sigchld()?;
     if !path.is_absolute()
         || path.components().any(|c| {
@@ -824,6 +840,8 @@ fn spawn_inner(
             return Err(Errno::INVAL);
         }
     }
+    // All allocation and string conversion occurs in the parent before the
+    // synchronous libc spawn. No Rust callback runs in the child or vfork window.
     let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| Errno::INVAL)?;
     let argv = argv
         .iter()
@@ -862,6 +880,14 @@ fn spawn_inner(
     }
     // SAFETY: aligned, initialized sigset storage, live through the call.
     if unsafe { libc::sigemptyset(&raw mut empty) } != 0 {
+        return Err(last_errno());
+    }
+    // Match the qualified direct-spawn defaults: only catchable signals.
+    // SAFETY: initialized exclusive sigset, no pointers escape these calls.
+    if unsafe { libc::sigdelset(&raw mut full, libc::SIGKILL) } != 0
+        // SAFETY: same initialized signal set as above.
+        || unsafe { libc::sigdelset(&raw mut full, libc::SIGSTOP) } != 0
+    {
         return Err(last_errno());
     }
     let flags = i16::try_from(
@@ -966,12 +992,15 @@ pub fn proc_fds(pid: u32) -> Result<Vec<i32>, Errno> {
 // XNU proc_info.h; compared against the SDK ABI probe.
 const PROX_FDTYPE_SOCKET: u32 = 2;
 fn socket_fds(pid: u32) -> Result<Vec<i32>, Errno> {
-    Ok(proc_fd_records(pid)?
+    let mut fds: Vec<_> = proc_fd_records(pid)?
         .into_iter()
         .filter(|(_, kind)| *kind == PROX_FDTYPE_SOCKET)
         .map(|(fd, _)| fd)
-        .collect())
+        .collect();
+    fds.sort_unstable();
+    Ok(fds)
 }
+
 fn proc_fd_records(pid: u32) -> Result<Vec<(i32, u32)>, Errno> {
     let pid = i32::try_from(pid).map_err(|_| Errno::INVAL)?;
     if pid <= 1 {
@@ -1108,7 +1137,9 @@ pub fn spawn_signal_probe(
 // Unconsumed bytes are initialized opaque storage, never exposed.
 #[repr(C, align(8))]
 struct SocketFdInfo {
-    prefix: [u8; 176],
+    prefix: [u8; 160],
+    so: u64,
+    pcb: u64,
     socket_type: i32,
     protocol: i32,
     family: i32,
@@ -1125,40 +1156,279 @@ const UNIX_ADDR: usize = 16;
 const UNIX_PATH: usize = UNIX_ADDR + 2;
 const UNIX_PATH_LEN: usize = 104;
 const SOCKINFO_UN: i32 = 3;
-/// Owned selected control fields; name decoding is the portable caller's job.
-#[derive(Clone, Debug)]
-pub struct ControlSocket {
-    /// Kernel control name, including its bounded NUL terminator.
-    pub name: [u8; 96],
-    /// Kernel control unit (the utun numeric name suffix plus one).
+/// Socket identity and control fields from one complete libproc observation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SocketSo {
+    /// Kernel socket identity, never an authorization based on a name alone.
+    pub so: u64,
+    /// Socket information kind.
+    pub kind: i32,
+    /// Address family.
+    pub family: i32,
+    /// Kernel control unit; meaningful only for kernel control sockets.
     pub unit: u32,
+    /// Bounded kernel control name, including NUL.
+    pub name: [u8; 96],
+    /// File descriptor close-on-exec flag from `proc_fileinfo`.
+    pub cloexec: bool,
 }
-/// Read one socket's kernel-control fields from a supervised child's fd.
+impl SocketSo {
+    /// True only for a completely terminated utun kernel control name.
+    #[must_use]
+    pub fn is_utun(&self) -> bool {
+        self.family == libc::AF_SYSTEM
+            && self.kind == 6
+            && self.name.split(|b| *b == 0).next() == Some(b"com.apple.net.utun_control".as_slice())
+            && self.name.contains(&0)
+    }
+}
+/// Read a socket's identity without treating fd-table races as absence.
 ///
 /// # Errors
-/// Preserves libproc errors (including non-socket fd), rejects short replies.
-/// A non-control socket returns None; the caller must bracket process identity.
-fn read_control(pid: u32, fd: i32) -> Result<Option<ControlSocket>, Errno> {
+/// Invalid descriptors, short replies and non-socket replacements fail closed.
+fn read_socket_so(pid: u32, fd: i32) -> Result<SocketSo, Errno> {
     let pid = i32::try_from(pid).map_err(|_| Errno::INVAL)?;
     if pid <= 1 || fd < 0 {
         return Err(Errno::INVAL);
     }
-    let record = read_socket(pid, fd)?;
-    if record.kind != 6 {
-        return Ok(None);
-    }
+    let r = read_socket(pid, fd)?;
     let mut name = [0; 96];
-    name.copy_from_slice(&record.protocol_fields[CONTROL_NAME..CONTROL_NAME + 96]);
-    let unit = u32::from_ne_bytes(
-        record.protocol_fields[CONTROL_UNIT..CONTROL_NAME]
+    let mut unit = 0;
+    if r.family == libc::AF_SYSTEM && r.kind == 6 {
+        name.copy_from_slice(&r.protocol_fields[CONTROL_NAME..CONTROL_NAME + 96]);
+        unit = u32::from_ne_bytes(
+            r.protocol_fields[CONTROL_UNIT..CONTROL_NAME]
+                .try_into()
+                .map_err(|_| Errno::INVAL)?,
+        );
+    }
+    // XNU proc_fileinfo.fi_status, PROC_FP_CLEXEC. Both are pinned by abi.c.
+    let status = u32::from_ne_bytes(
+        r.prefix[FI_STATUS..FI_STATUS + size_of::<u32>()]
             .try_into()
             .map_err(|_| Errno::INVAL)?,
     );
-    Ok(Some(ControlSocket { name, unit }))
+    Ok(SocketSo {
+        so: r.so,
+        kind: r.kind,
+        family: r.family,
+        unit,
+        name,
+        cloexec: status & PROC_FP_CLEXEC != 0,
+    })
 }
+/// Observe a socket held by the calling helper.
+///
+/// # Errors
+/// Same strict libproc contract as `socket_so`.
+pub fn own_socket_so(fd: BorrowedFd<'_>) -> Result<SocketSo, Errno> {
+    read_socket_so(std::process::id(), fd.as_raw_fd())
+}
+
+#[repr(C)]
+struct CtlInfo {
+    id: u32,
+    name: [u8; 96],
+}
+#[repr(C)]
+struct SockaddrCtl {
+    len: u8,
+    family: u8,
+    sysaddr: u16,
+    id: u32,
+    unit: u32,
+    reserved: [u32; 5],
+}
+// Darwin _IOWR('N', 3, struct ctl_info), with Darwin's 13-bit size mask.
+const fn iowr(group: u32, number: u32, size: u32) -> u32 {
+    0xc000_0000 | ((size & 0x1fff) << 16) | (group << 8) | number
+}
+const FI_STATUS: usize = 4;
+const PROC_FP_CLEXEC: u32 = 2;
+
+/// SDK CTLIOCGINFO, computed with Darwin _IOWR rather than the host encoding.
+pub const CTLIOCGINFO: u32 = iowr(b'N' as u32, 3, CTL_INFO_SIZE);
+#[allow(clippy::cast_possible_truncation)]
+const CTL_INFO_SIZE: u32 = std::mem::size_of::<CtlInfo>() as u32;
+const _: () = assert!(std::mem::size_of::<CtlInfo>() <= 0x1fff);
+const _: () = assert!(std::mem::size_of::<SockaddrCtl>() == 32);
+const _: () = assert!(std::mem::offset_of!(SocketFdInfo, so) == 160);
+/// Creation ABI fields compared to the SDK before native qualification.
+pub const UTUN_FIELDS: [(&str, usize); 13] = [
+    ("ctl_info.size", std::mem::size_of::<CtlInfo>()),
+    ("ctl_info.ctl_id", std::mem::offset_of!(CtlInfo, id)),
+    ("ctl_info.ctl_name", std::mem::offset_of!(CtlInfo, name)),
+    ("sockaddr_ctl.size", std::mem::size_of::<SockaddrCtl>()),
+    (
+        "sockaddr_ctl.sc_len",
+        std::mem::offset_of!(SockaddrCtl, len),
+    ),
+    (
+        "sockaddr_ctl.sc_family",
+        std::mem::offset_of!(SockaddrCtl, family),
+    ),
+    (
+        "sockaddr_ctl.ss_sysaddr",
+        std::mem::offset_of!(SockaddrCtl, sysaddr),
+    ),
+    ("sockaddr_ctl.sc_id", std::mem::offset_of!(SockaddrCtl, id)),
+    (
+        "sockaddr_ctl.sc_unit",
+        std::mem::offset_of!(SockaddrCtl, unit),
+    ),
+    (
+        "sockaddr_ctl.sc_reserved",
+        std::mem::offset_of!(SockaddrCtl, reserved),
+    ),
+    (
+        "socket_fdinfo.pfi",
+        std::mem::offset_of!(SocketFdInfo, prefix),
+    ),
+    ("proc_fileinfo.fi_status", FI_STATUS),
+    ("PROC_FP_CLEXEC", PROC_FP_CLEXEC as usize),
+];
+/// Helper-owned reservation. Dropping it closes only the helper's descriptor.
+pub struct UtunHandle {
+    /// Owned source fd, at least 10 and close-on-exec.
+    fd: OwnedFd,
+    /// Actual kernel interface name.
+    name: String,
+    /// Kernel control unit (interface suffix plus one).
+    unit: u32,
+    /// Nonzero kernel socket identity.
+    so: u64,
+}
+impl AsFd for UtunHandle {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
+    }
+}
+impl UtunHandle {
+    /// Actual kernel interface name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// Kernel control unit.
+    #[must_use]
+    pub fn unit(&self) -> u32 {
+        self.unit
+    }
+    /// Nonzero kernel socket identity.
+    #[must_use]
+    pub fn so(&self) -> u64 {
+        self.so
+    }
+
+    /// Re-read `UTUN_OPT_IFNAME` on the held descriptor.
+    ///
+    /// # Errors
+    /// Preserves syscall errors; rejects incomplete or malformed names.
+    pub fn interface_name(&self) -> Result<String, Errno> {
+        utun_ifname(self.fd.as_raw_fd())
+    }
+}
+fn utun_ifname(fd: i32) -> Result<String, Errno> {
+    let mut name = [0_u8; 16];
+    let mut len = 16;
+    // SAFETY: owned live socket, initialized bounded output and socklen_t.
+    if unsafe { libc::getsockopt(fd, 2, 2, name.as_mut_ptr().cast(), &raw mut len) } != 0 {
+        return Err(last_errno());
+    }
+    if len == 0 || len > 16 {
+        return Err(Errno::INVAL);
+    }
+    let end = name[..len as usize]
+        .iter()
+        .position(|b| *b == 0)
+        .ok_or(Errno::INVAL)?;
+    let name = std::str::from_utf8(&name[..end]).map_err(|_| Errno::INVAL)?;
+    let suffix = name.strip_prefix("utun").ok_or(Errno::INVAL)?;
+    if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Errno::INVAL);
+    }
+    Ok(name.into())
+}
+/// Create a new helper-owned utun with an unambiguous kernel socket identity.
+///
+/// # Errors
+/// Any incomplete creation/identity observation closes the unshared descriptor.
+pub fn utun_create() -> Result<UtunHandle, Errno> {
+    utun_create_unit(0)
+}
+fn utun_create_unit(unit: u32) -> Result<UtunHandle, Errno> {
+    use std::os::fd::{AsFd, FromRawFd};
+    let spawn_guard = spawn_guard();
+    // SAFETY: fixed Darwin PF_SYSTEM/SOCK_DGRAM/SYSPROTO_CONTROL, no pointers.
+    let raw = unsafe { libc::socket(libc::AF_SYSTEM, libc::SOCK_DGRAM, 2) };
+    if raw < 0 {
+        return Err(last_errno());
+    }
+    // SAFETY: successful socket returned a fresh exclusively owned descriptor.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
+    let fd = high_fd(fd)?;
+    // Both the raw socket and its high duplicate were protected from all spawns.
+    drop(spawn_guard);
+    let mut info = CtlInfo {
+        id: 0,
+        name: [0; 96],
+    };
+    let control_name = b"com.apple.net.utun_control\0";
+    info.name[..control_name.len()].copy_from_slice(control_name);
+    // SAFETY: exact repr(C) initialized ioctl request, live exclusive output.
+    if unsafe {
+        libc::ioctl(
+            fd.as_raw_fd(),
+            libc::c_ulong::from(CTLIOCGINFO),
+            &raw mut info,
+        )
+    } != 0
+    {
+        return Err(last_errno());
+    }
+    let address = SockaddrCtl {
+        len: 32,
+        family: 32,
+        sysaddr: 2,
+        id: info.id,
+        unit,
+        reserved: [0; 5],
+    };
+    // SAFETY: SDK-pinned initialized sockaddr_ctl, copied synchronously by connect.
+    if unsafe { libc::connect(fd.as_raw_fd(), (&raw const address).cast(), 32) } != 0 {
+        return Err(last_errno());
+    }
+    let name = utun_ifname(fd.as_raw_fd())?;
+    let socket = own_socket_so(fd.as_fd())?;
+    if !socket.is_utun()
+        || socket.so == 0
+        || socket.unit == 0
+        || name != format!("utun{}", socket.unit - 1)
+    {
+        return Err(Errno::INVAL);
+    }
+    Ok(UtunHandle {
+        fd,
+        name,
+        unit: socket.unit,
+        so: socket.so,
+    })
+}
+/// Attempt a particular control unit for EBUSY qualification.
+///
+/// # Errors
+/// Preserves connect errno, including EBUSY for a reserved unit.
+#[cfg(feature = "qualification")]
+pub fn qual_utun_unit(unit: u32) -> Result<UtunHandle, Errno> {
+    utun_create_unit(unit)
+}
+
 fn read_socket(pid: i32, fd: i32) -> Result<SocketFdInfo, Errno> {
     let mut record = SocketFdInfo {
-        prefix: [0; 176],
+        prefix: [0; 160],
+        so: 0,
+        pcb: 0,
         socket_type: 0,
         protocol: 0,
         family: 0,
@@ -1226,8 +1496,9 @@ pub fn interface_index(name: &str) -> Result<u32, Errno> {
     }
 }
 /// Socket/control layout compared to the SDK probe in every tool cell.
-pub const CONTROL_FIELDS: [(&str, usize); 15] = [
+pub const CONTROL_FIELDS: [(&str, usize); 16] = [
     ("size", std::mem::size_of::<SocketFdInfo>()),
+    ("psi.soi_so", std::mem::offset_of!(SocketFdInfo, so)),
     ("psi.soi_kind", std::mem::offset_of!(SocketFdInfo, kind)),
     (
         "psi.soi_type",
@@ -1433,13 +1704,13 @@ pub fn qual_signal_kill(pid: i32, group: bool) -> Result<(), Errno> {
 pub fn proc_socket_fds(pid: u32) -> Result<Vec<i32>, Errno> {
     socket_fds(pid)
 }
-/// Qualification-only arbitrary-pid control observation.
+/// Qualification-only arbitrary-pid socket observation.
 ///
 /// # Errors
 /// Preserves socket read failures, including short or non-socket replies.
 #[cfg(feature = "qualification")]
-pub fn proc_control(pid: u32, fd: i32) -> Result<Option<ControlSocket>, Errno> {
-    read_control(pid, fd)
+pub fn socket_so(pid: u32, fd: i32) -> Result<SocketSo, Errno> {
+    read_socket_so(pid, fd)
 }
 
 // libc 0.2.191 omits fstore_t. Pin the 64-bit SDK ABI, including all padding.

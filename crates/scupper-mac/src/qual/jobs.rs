@@ -1,6 +1,7 @@
 //! One source for launchd setup and journal restoration.
 pub(super) const MODES: &[&str] = &[
     "tools",
+    "child",
     "pf",
     "pf-x",
     "pf-x-stale",

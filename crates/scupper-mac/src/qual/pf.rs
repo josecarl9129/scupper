@@ -327,6 +327,7 @@ pub(super) fn raw_input(
         input,
         1024 * 1024,
         deadline(end)?,
+        None,
     )?;
     let evidence = Evidence {
         command: command_line.iter().map(|s| (*s).into()).collect(),
@@ -903,6 +904,7 @@ fn references_inner(
     deterministic_injections(out, p, end, &held_fingerprints)?;
     let mut workers = Workers(vec![]);
     for i in 0..4 {
+        let _spawn_guard = scupper_darwin::spawn_guard();
         workers.0.push(
             Command::new(std::env::current_exe()?)
                 .args([

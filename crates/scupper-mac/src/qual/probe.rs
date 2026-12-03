@@ -86,6 +86,62 @@ pub(super) fn direct_verdict(value: &Value) -> Result<Verdict, &'static str> {
     Ok(verdict)
 }
 
+/// Compact safe rows for the controller's stdout; full raw values stay in JSON.
+pub(super) fn direct_lines(value: &Value) -> Vec<String> {
+    value["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            matches!(
+                row["event"].as_str(),
+                Some("direct-result" | "direct-measurement")
+            )
+        })
+        .map(|row| {
+            let mut line = format!(
+                "{} {} phase={}",
+                row["id"].as_str().unwrap_or("unknown"),
+                row["status"].as_str().unwrap_or("env_error"),
+                row["phase"].as_str().unwrap_or("unknown")
+            );
+            for key in [
+                "matches",
+                "unit",
+                "all_equal_nonzero",
+                "elapsed_ms",
+                "present",
+                "connect_rc",
+                "errno",
+                "pid",
+                "fd",
+                "appeared_ms",
+                "killed",
+                "alive",
+                "socket_info",
+                "socket_fdinfo",
+                "no_added_utun",
+                "processes_clean",
+                "paths_clean",
+                "bytes",
+                "discarded",
+            ] {
+                if let Some(value) = row["raw"]
+                    .get(key)
+                    .filter(|v| v.is_boolean() || v.is_number())
+                {
+                    use std::fmt::Write;
+                    let _ = write!(line, " {key}={value}");
+                }
+            }
+            super::redact(&line)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
 pub(super) fn questions(value: &Value) -> Result<Vec<(String, Verdict, u32)>, &'static str> {
     let events = value["events"]
         .as_array()
@@ -424,6 +480,7 @@ mod tests {
         assert_eq!(
             overrides,
             [
+                r#"if [ "${{ matrix.group }}" = child ]; then after=1800; fi"#,
                 r#"if [ "${{ matrix.group }}" = probe ]; then after=1320; fi"#,
                 r#"if [ "${{ matrix.group }}" = pf ]; then after=1800; fi"#,
                 r#"if [ "${{ matrix.group }}" = contracts ]; then after=3360; fi"#
@@ -572,6 +629,30 @@ mod tests {
                 "three: inventory unavailable",
                 "final restore: post-state mismatch"
             ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod direct_log_tests {
+    #[test]
+    fn direct_summary_keeps_each_row_and_only_safe_scalar_observations() {
+        let lines = super::direct_lines(&serde_json::json!({"events":[
+            {"event":"direct-result","id":"shared_identity","status":"pass","phase":"real","raw":{"matches":2,"all_equal_nonzero":true,"own":12345,"reply":"private_key=secret\n"}},
+            {"event":"direct-measurement","id":"stderr-capture","status":"pass","phase":"real","raw":{"bytes":42}},
+            {"event":"direct-verdict","verdict":"assumption_holds"}
+        ]}));
+        assert_eq!(
+            lines,
+            [
+                "shared_identity pass phase=real matches=2 all_equal_nonzero=true",
+                "stderr-capture pass phase=real bytes=42"
+            ]
+        );
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.contains("secret") && !line.contains('\n'))
         );
     }
 }

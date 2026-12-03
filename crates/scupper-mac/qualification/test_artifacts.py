@@ -479,8 +479,8 @@ class ArtifactTests(unittest.TestCase):
         job_timeout = re.search(r'^    timeout-minutes: (.+)$', native, re.M)[1]
         steps = re.split(r'^      - (?:name:|uses:) ', native, flags=re.M)[1:]
         manifest = json.loads((REPO / 'crates/scupper-mac/qualification/manifest.json').read_text())
-        expected_setup = dict(smoke=35, base=40, tool=41, store=40, pf=41,
-                              **{'tool-mutants': 37, 'pf-x': 41, 'pf-x-stale': 41,
+        expected_setup = dict(smoke=35, base=40, tool=41, child=41, store=40, pf=41,
+                              **{'tool-mutants': 37, 'child-mutants': 37, 'pf-x': 41, 'pf-x-stale': 41,
                                  'probe': 42, 'probe-hijack': 42, 'contracts': 41})
         for group in groups:
             with self.subTest(group=group):
@@ -498,7 +498,8 @@ class ArtifactTests(unittest.TestCase):
                 self.assertEqual(job_minutes, manifest['group_budgets'].get(group, manifest)['cell_budget_minutes'])
                 self.assertEqual(ceilings['Restore qualification state'], 22 if group == 'contracts' else 10)
                 run_name = ('Kill native tool spawn mutants and confirm restored baseline'
-                            if group == 'tool-mutants' else 'Run qualification cell')
+                            if group == 'tool-mutants' else 'Kill native child mutants and confirm restored baseline'
+                            if group == 'child-mutants' else 'Run qualification cell')
                 setup = sum(value for name, value in ceilings.items()
                             if name not in [run_name, 'Restore qualification state',
                                             'Stop dead-man and export evidence',
@@ -1542,6 +1543,170 @@ exit 1
         self.assertIn("after all fixture images were detached", source)
         self.assertIn("fs::remove_dir_all(&entry.path)", restore)
 
+    def test_child_rows_recompute_every_pass_and_require_complete_results(self):
+        from child_artifacts import REQUIRED, validate_child
+        raw = {
+            "A": dict(direct=True, observed_path="/fixture/wireguard-go", pinned_path="/fixture/wireguard-go",
+                      ppid=122, helper_pid=122, image=[1]*16, pinned_image=[1]*16, source_reader_cloexec=True,
+                      fd=3, cloexec=False, spawn_ok=True, pid=123, utun_socket=True),
+            "B": dict(identity_attempts=1000, identity_failures={}, identity_observed_ms=3100,
+                      substituted_so_error='Failed("native: utun socket identity mismatch")', matches=2, unit=8, source_fd=10, source_cloexec=True, all_equal=True, identity_ok=True,
+                      independent_so_differs=True, substituted_so_rejected=True,
+                      helper_so=100, independent_so=200,
+                      sockets=[dict(so=100, unit=8, kind=6, family=32)] * 2),
+            "C": dict(unit=8, ebusy=True),
+            "D": dict(identity_error_reason='Failed("native: child gone")', identity_error=True, held_present=True, held_ebusy=True, gone=True, release_ms=50),
+            "E": dict(members=[122, 123], expected=[122, 123], late_members=[122,123], descendants=[123], child_pid=123),
+            "F": dict(path="/sbin/pfctl", pid=124, sentinel_fd=60, fds=[0, 1, 2, 3], utun_inherited=False, retained_identity=True),
+            "H": dict(release_error='Failed("native: child may hold utun")', second_spawn_error='Failed("native: utun already held")', live_release_rejected=True, second_spawn_rejected=True, retained_identity=True),
+        }
+        for case in ["G", "NO-LISTENER", "STALE", "WRONG-PATH", "INDEPENDENT", "EMPTY"]:
+            identity = case in ["NO-LISTENER", "STALE", "WRONG-PATH"]
+            reason = 'Failed("native: child utun sockets empty")' if case == "EMPTY" else 'Failed("native: utun socket identity mismatch")'
+            reasons = {} if identity else {'Failed("native: child socket observation")': 1000} if case == "G" else {reason: 1}
+            raw[case] = dict(alive=True, fixture_observed=True, spawn_refused=True,
+                             spawn_error="TimedOut" if identity else 'Failed("native: child socket observation")' if case == "G" else reason,
+                             shared_utun=identity or case == "G", foreign_utun=case == "G", wrong_listener=case == "WRONG-PATH",
+                             race_refusals=1000 if case == "G" else 0, refusal_reasons=reasons,
+                             identity_expected=identity, identity_attempts=1000 if case == "G" else 1,
+                             socket_refusals=0 if identity else 1000 if case == "G" else 1,
+                             identity_successes=1 if identity else 0,
+                             socket_inode=case not in ["NO-LISTENER", "WRONG-PATH"], utun_sockets=0 if case == "EMPTY" else 2 if case == "G" else 1)
+        rows = [dict(id=case, status="pass", raw=raw[case.removeprefix("Q-CHILD-")]) for case in REQUIRED]
+        results = {case: dict(verdict="assumption_holds", iterations=1000 if case == "Q-CHILD-G" else 1) for case in REQUIRED}
+        validate_child(rows, results)
+        for index, row in enumerate(rows):
+            with self.subTest(case=row["id"]):
+                bad = json.loads(json.dumps(rows))
+                bad[index]["status"] = "fail"
+                with self.assertRaises(ValueError):
+                    validate_child(bad, results)
+        for bad in [rows[:-1], rows + [rows[0]], rows[:-1] + [rows[0]]]:
+            with self.assertRaises(ValueError):
+                validate_child(bad, results)
+        for case, key, value in [("A", "source_reader_cloexec", False), ("A", "observed_path", "/bin/sh"),
+                                 ("A", "ppid", 999), ("A", "image", [2]*16), ("A", "cloexec", True),
+                                 ("B", "identity_failures", {'Failed("native: child socket observation")': 1}),
+                                 ("B", "substituted_so_error", "TimedOut"),
+                                 ("G", "race_refusals", 0),
+                                 ("G", "refusal_reasons", {'Failed("native: child utun sockets empty")': 1000}),
+                                 ("WRONG-PATH", "wrong_listener", False), ("STALE", "spawn_error", "Unknown"),
+                                 ("H", "second_spawn_error", "Unknown"), ("E", "descendants", [123, 125]), ("B", "substituted_so_rejected", False),
+                                 ("B", "sockets", [dict(so=200, unit=8, kind=6, family=32)] * 2),
+                                 ("C", "ebusy", False), ("D", "release_ms", 2001),
+                                 ("E", "members", [122, 123, 124]), ("F", "fds", [0, 1, 2, 60]),
+                                 ("G", "identity_successes", 1), ("H", "live_release_rejected", False),
+                                 ("STALE", "fixture_observed", False), ("EMPTY", "utun_sockets", 1),
+                                 ("INDEPENDENT", "spawn_refused", False), ("NO-LISTENER", "alive", False)]:
+            bad = json.loads(json.dumps(rows))
+            next(row for row in bad if row["id"] == "Q-CHILD-" + case)["raw"][key] = value
+            with self.subTest(case=case, key=key), self.assertRaises(ValueError):
+                validate_child(bad, results)
+
+    def test_child_matrix_and_native_mutation_anchors(self):
+        manifest = json.loads((REPO / "crates/scupper-mac/qualification/manifest.json").read_text())
+        from child_artifacts import REQUIRED
+        cases = [case for case in manifest["cases"] if case["group"] == "child"]
+        self.assertEqual({case["id"] for case in cases}, set(REQUIRED))
+        self.assertEqual(sum(case["budget_minutes"] for case in cases), 13)
+        path = REPO / "crates/scupper-mac/tests/r4_native_mutations.py"
+        tree = ast.parse(path.read_text())
+        namespace = {"NATIVE": REPO / "crates/scupper-mac/src/native/mod.rs", "SOURCE": REPO / "crates/scupper-darwin/src/sys.rs"}
+        node = next(node for node in tree.body if isinstance(node, ast.Assign)
+                    and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "CHILD_MUTANTS")
+        mutants = eval(compile(ast.Expression(node.value), str(path), "eval"), namespace)
+        self.assertEqual(len(mutants), 8)
+        for name, source, before, after, case in mutants:
+            self.assertEqual(source.read_text().count(before), 1, name)
+            self.assertNotEqual(before, after)
+            self.assertIn(case, REQUIRED)
+        native = namespace["NATIVE"].read_text()
+        self.assertNotIn("corroborating_socket", native)
+        self.assertNotIn("utun_crosscheck", native)
+        self.assertNotIn("utun_name(", native)
+
+    def test_child_spawn_serialization_and_capability_boundaries(self):
+        source = (REPO / "crates/scupper-darwin/src/sys.rs").read_text()
+        spawn = source.split("fn spawn_inner(", 1)[1].split("/// List a live", 1)[0]
+        self.assertLess(spawn.index("spawn_guard()"), spawn.index("libc::posix_spawn("))
+        create = source.split("fn utun_create_unit(", 1)[1].split("pub fn qual_utun_unit", 1)[0]
+        self.assertLess(create.index("spawn_guard()"), create.index("libc::socket("))
+        self.assertLess(create.index("fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)"), create.index("high_fd(fd)"))
+        self.assertLess(create.index("high_fd(fd)"), create.index("drop(spawn_guard)"))
+        for name in ["base.rs", "command.rs", "pf.rs"]:
+            content = (REPO / "crates/scupper-mac/src/qual" / name).read_text()
+            self.assertEqual(content.count("Command::new("), content.count("scupper_darwin::spawn_guard()"))
+        self.assertNotIn("ControlSocket", source)
+        self.assertNotIn("read_control(", source)
+        self.assertNotIn("control_socket(&self", source)
+        self.assertIn('r.prefix[FI_STATUS..FI_STATUS + size_of::<u32>()]', source)
+        self.assertIn('("proc_fileinfo.fi_status", FI_STATUS)', source)
+        self.assertIn('("PROC_FP_CLEXEC", PROC_FP_CLEXEC as usize)', source)
+        handle = source.split("pub struct UtunHandle {", 1)[1].split("impl AsFd", 1)[0]
+        self.assertNotIn("pub ", handle)
+        # Only the qualification export may expose an arbitrary pid reader.
+        exports = (REPO / "crates/scupper-darwin/src/lib.rs").read_text()
+        production = exports.split("pub use sys::{", 1)[1].split("};", 1)[0]
+        self.assertNotRegex(production, r"(?<!own_)\bsocket_so\b")
+
+    def test_child_final_publication_and_production_tool_census(self):
+        source = (REPO / "crates/scupper-mac/src/qual/child.rs").read_text()
+        rows = source.split("impl Rows {", 1)[1].split("pub(super) fn run", 1)[0]
+        self.assertNotIn("save_case(", rows)
+        worker = source.split("pub(super) fn worker", 1)[1].split("fn child(", 1)[0]
+        self.assertLess(worker.index("negative(out"), worker.index("save_case(out, result)"))
+        self.assertIn("*previous = result", rows)
+        census = source.split("fn pfctl_census(", 1)[1]
+        self.assertIn("p.run_tool(", census)
+        self.assertNotIn("scupper_darwin::spawn(", census)
+        runner = (REPO / "crates/scupper-mac/src/native/tool.rs").read_text()
+        shared = runner.split("pub(super) fn run_observed(", 1)[1]
+        self.assertLess(shared.index("records.tools.push"), shared.index("observe("))
+        self.assertLess(shared.index("observe("), shared.index("drop((stdin_read"))
+
+    def test_child_identity_retries_only_incomplete_snapshots_within_deadline(self):
+        source = (REPO / "crates/scupper-mac/src/native/mod.rs").read_text()
+        retry = source.split("fn socket_identity_bounded(", 1)[1]
+        self.assertIn("for attempt in 0..3", retry)
+        self.assertLess(retry.index("if now >= end"), retry.index("match socket_identity("))
+        self.assertIn("return Err(SysError::TimedOut)", retry)
+        self.assertIn("socket_race(&error) && attempt < 2", retry)
+        self.assertIn("result => return result", retry)
+        self.assertNotIn("Ok(())", retry)
+        classifier = source.split("fn socket_race(", 1)[1].split("fn socket_identity(", 1)[0]
+        self.assertNotIn("identity mismatch", classifier)
+        self.assertNotIn("sockets empty", classifier)
+        self.assertIn("child socket observation", classifier)
+        identity = source.split("fn socket_identity(", 1)[1].split("fn child_listener(", 1)[0]
+        self.assertIn('return Err(SysError::Failed("native: child socket changed"))', identity)
+        self.assertNotIn("continue", identity)
+
+    def test_child_reservation_residual_is_attributed_to_direct_probe(self):
+        for name in ["DECISIONS.md", "crates/scupper-mac/qualification/README.md"]:
+            text = (REPO / name).read_text()
+            self.assertIn("Q-PROBE-UTUN-DIRECT", text)
+            for measurement in ["holder_killed", "held_after_holder", "release_after_both"]:
+                self.assertIn(measurement, text)
+
+    def test_native_mutation_groups_have_separate_experiment_budgets(self):
+        path = REPO / "crates/scupper-mac/tests/r4_native_mutations.py"
+        source = path.read_text()
+        tree = ast.parse(source)
+        namespace = {"SOURCE": REPO / "crates/scupper-darwin/src/sys.rs",
+                     "NATIVE": REPO / "crates/scupper-mac/src/native/mod.rs"}
+        manifest = json.loads((REPO / "crates/scupper-mac/qualification/manifest.json").read_text())
+        for name, case, group, budget in [("MUTANTS", "Q-TOOL-NATIVE-MUTANTS", "tool", 18),
+                                           ("CHILD_MUTANTS", "Q-CHILD-NATIVE-MUTANTS", "child", 40)]:
+            node = next(n for n in tree.body if isinstance(n, ast.Assign)
+                        and isinstance(n.targets[0], ast.Name) and n.targets[0].id == name)
+            experiments = eval(compile(ast.Expression(node.value), str(path), "eval"), namespace)
+            row = next(c for c in manifest["cases"] if c["id"] == case)
+            self.assertEqual(row["minimum_iterations"], len(experiments) + 1)
+            self.assertEqual(row["budget_minutes"], budget)
+            self.assertIn("--group " + group, (REPO / ".github/workflows/ci.yml").read_text())
+        self.assertIn('CHILD_MUTANTS if group == "child" else MUTANTS', source)
+        self.assertIn('"wall_seconds": elapsed', source)
+
     def test_native_mutation_worker_record_is_checked_before_parsing(self):
         # Extract only the pure function: never execute a mutation driver's module.
         path = REPO / "crates/scupper-mac/tests/r4_native_mutations.py"
@@ -1793,7 +1958,7 @@ exit 1
             "base-churn-sha256.txt": ["base-churn"],
             "base-image-sha256.txt": ["base-image-a", "base-image-b"],
             "wireguard-sha256.txt": ["wireguard-go"],
-            "tool-sha256.txt": ["tool-child", "tool-child-x86_64", "tool-child-utun", "tool-child-utun-stale"],
+            "tool-sha256.txt": ["tool-child", "tool-child-x86_64", "child-independent", "child-empty", "child-churn", "child-stale", "child-wrong-path"],
             "built-capability-sha256.txt": ["probe-" + path.stem for path in
                 sorted((REPO / "crates/scupper-mac/qualification/probes").glob("*.c"))],
         }

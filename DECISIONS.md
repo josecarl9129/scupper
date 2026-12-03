@@ -1404,3 +1404,17 @@ original overall deadline.
 `descendants_reviewed` stays false. `_N` children are visible but not modifiable
 through pfctl; foreign inline content cannot be removed through the adapter's currently qualified operations. Absolute-call reachability of orphan `_N` is unmeasured.
 No new write ioctl or enforcement qualification is introduced.
+
+
+### 2026-12-03 — 5a2c R8: reservation lifetime measurement scope
+
+Q-PROBE-UTUN-DIRECT measures helper death while the child holds fd 3, and the
+time until the interface becomes free after both die (`holder_killed`,
+`held_after_holder`, `release_after_both`). Q-CHILD-D measures child death while
+the helper remains alive, followed by explicit helper release. Attribute the
+helper-and-child-dead residual to the direct probe.
+
+Descriptor races never authorize identity. Retry incomplete snapshots at most
+three times within the caller's deadline; stable mismatches and empty inventories
+refuse immediately. Exhausted races intentionally fail closed. Every helper spawn
+shares serialization with the raw utun socket's creation-to-close-on-exec window.

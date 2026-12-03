@@ -27,23 +27,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn deadline(seconds: u64) -> Deadline {
+pub(super) fn deadline(seconds: u64) -> Deadline {
     Deadline(scupper_darwin::monotonic_raw().as_secs() + seconds)
 }
-fn ensure(ok: bool, detail: &str) -> Result<()> {
+pub(super) fn ensure(ok: bool, detail: &str) -> Result<()> {
     if ok {
         Ok(())
     } else {
         Err(detail.to_owned().into())
     }
 }
-fn fixture(out: &Path) -> PathBuf {
+pub(super) fn fixture(out: &Path) -> PathBuf {
     out.join("r4-fixtures")
 }
-fn helper() -> Result<PathBuf> {
+pub(super) fn helper() -> Result<PathBuf> {
     Ok(std::env::current_exe()?.with_file_name("tool-child"))
 }
-fn pin(path: &Path) -> Result<TrustedExecutable> {
+pub(super) fn pin(path: &Path) -> Result<TrustedExecutable> {
     protected_path(path, false)?;
     let m = fs::symlink_metadata(path)?;
     Ok(TrustedExecutable {
@@ -55,13 +55,13 @@ fn pin(path: &Path) -> Result<TrustedExecutable> {
         sha256: Sha256::digest(fs::read(path)?).into(),
     })
 }
-fn platform(out: &Path, child: &Path) -> Result<NativePlatform> {
+pub(super) fn platform(out: &Path, child: &Path) -> Result<NativePlatform> {
     Ok(
         NativePlatform::new(Paths::qualification(fixture(out).join("valid")))?
             .with_pins(vec![pin(child)?], child.into()),
     )
 }
-fn append(out: &Path, value: &Value) -> Result<()> {
+pub(super) fn append(out: &Path, value: &Value) -> Result<()> {
     let mut file = fs::OpenOptions::new()
         .append(true)
         .create(true)
@@ -73,7 +73,7 @@ fn append(out: &Path, value: &Value) -> Result<()> {
     file.sync_all()?;
     Ok(())
 }
-fn journal_child(out: &Path, pid: u32) -> Result<()> {
+pub(super) fn journal_child(out: &Path, pid: u32) -> Result<()> {
     if let Some(p) = scupper_darwin::sysctl_kern_proc_pid(pid)? {
         append(
             out,
@@ -82,7 +82,7 @@ fn journal_child(out: &Path, pid: u32) -> Result<()> {
     }
     Ok(())
 }
-struct Own(Spawned);
+pub(super) struct Own(pub(super) Spawned);
 impl Drop for Own {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -125,7 +125,7 @@ fn settled(child: &mut Spawned) -> Reap {
     }
 }
 
-fn check_socket_layout(out: &Path) -> Result<()> {
+pub(super) fn check_socket_layout(out: &Path) -> Result<()> {
     let abi = invoke(super::probe_path()?.to_str().ok_or("ABI probe path")?, &[]);
     ensure(abi.complete(), "ABI probe incomplete")?;
     let layout: Value = serde_json::from_str(&abi.stdout)?;
@@ -143,6 +143,25 @@ fn check_socket_layout(out: &Path) -> Result<()> {
             &format!("socket SDK layout mismatch: {field}"),
         )?;
     }
+    for (field, value) in scupper_darwin::UTUN_FIELDS {
+        let observed = if let Some((structure, member)) = field.split_once('.') {
+            if member == "size" {
+                layout[structure]["size"].as_u64()
+            } else {
+                layout[structure]["fields"][member].as_u64()
+            }
+        } else {
+            layout[field].as_u64()
+        };
+        ensure(
+            observed == Some(value as u64),
+            &format!("utun SDK layout mismatch: {field}"),
+        )?;
+    }
+    ensure(
+        layout["CTLIOCGINFO"].as_u64() == Some(u64::from(scupper_darwin::CTLIOCGINFO)),
+        "CTLIOCGINFO mismatch",
+    )?;
     write_json(out, "tool-abi.json", &layout)?;
     Ok(())
 }
@@ -432,8 +451,6 @@ fn tools_worker(out: &Path, result: &mut CaseResult) -> Result<()> {
         "SIGCHLD unsafe disposition allowed spawn",
     )?;
     pin_rejections(out, result)?;
-    utun_without_crosscheck(out, false)?;
-    utun_without_crosscheck(out, true)?;
     let hs = h.to_str().ok_or("helper path")?;
     let signals = fixture(out).join("signals.json");
     let output = fs::OpenOptions::new()
@@ -495,6 +512,7 @@ fn tools_worker(out: &Path, result: &mut CaseResult) -> Result<()> {
         b"input",
         4096,
         deadline(5),
+        None,
     )?;
     table.complete()?;
     let tool_fds: Vec<i32> = serde_json::from_slice(&table.stdout.bytes)?;
@@ -520,7 +538,7 @@ fn tools_worker(out: &Path, result: &mut CaseResult) -> Result<()> {
     let mut native_fds = scupper_darwin::proc_fds(child.pid)?;
     native_fds.sort_unstable();
     let native_isolated =
-        native_fds == [0, 1, 2] && planted_fds.iter().all(|fd| !native_fds.contains(fd));
+        native_fds == [0, 1, 2, 3] && planted_fds.iter().all(|fd| !native_fds.contains(fd));
     write_json(
         out,
         "tool-fd-isolation.json",
@@ -588,7 +606,7 @@ fn tools_worker(out: &Path, result: &mut CaseResult) -> Result<()> {
             false,
         ),
     ] {
-        let observed = p.run_tool(Tool::Pfctl, path, &args, &input, cap, deadline(8))?;
+        let observed = p.run_tool(Tool::Pfctl, path, &args, &input, cap, deadline(8), None)?;
         ensure(
             observed.complete().is_ok() == complete,
             "runner output completion mismatch",
@@ -631,6 +649,7 @@ fn tools_worker(out: &Path, result: &mut CaseResult) -> Result<()> {
         &vec![1; 4 * 1024 * 1024],
         1024,
         deadline(3),
+        None,
     )?;
     ensure(
         stalled.timed_out
@@ -722,95 +741,6 @@ pub(super) fn prepare_wireguard_directory(out: &Path) -> Result<()> {
     Ok(())
 }
 
-fn utun_without_crosscheck(out: &Path, stale_socket: bool) -> Result<()> {
-    if stale_socket {
-        prepare_wireguard_directory(out)?;
-    }
-    let path = helper()?.with_file_name(if stale_socket {
-        "tool-child-utun-stale"
-    } else {
-        "tool-child-utun"
-    });
-    let mut p = platform(out, &path)?;
-    let outcome = p.spawn(
-        scupper_core::mac::TunnelGeneration::new(3)?,
-        SpawnAttributes {
-            default_signals: true,
-            empty_signal_mask: true,
-            cloexec_default: true,
-            synchronous: true,
-        },
-        deadline(2),
-    );
-    let child = p
-        .spawned_children()
-        .last()
-        .ok_or("utun fixture history missing")?
-        .clone();
-    journal_child(out, child.pid)?;
-    // Gather positive control-socket evidence as well: a dead/unstarted fixture
-    // must not get credit for refusing an uncorroborated utun.
-    let mut names = Vec::new();
-    let sockets = scupper_darwin::proc_socket_fds(child.pid)?;
-    for fd in &sockets {
-        if let Some(control) = scupper_darwin::proc_control(child.pid, *fd)?
-            && let Some(name) = crate::platform::runtime::utun_name(&control.name, control.unit)
-        {
-            names.push(name);
-        }
-    }
-    ensure(
-        names.len() == 1,
-        "utun negative fixture did not expose exactly one live utun",
-    )?;
-    let socket = Path::new("/var/run/wireguard").join(format!("{}.sock", names[0]));
-    if stale_socket {
-        let m = fs::symlink_metadata(&socket)?;
-        ensure(
-            m.file_type().is_socket()
-                && m.uid() == 0
-                && m.nlink() == 1
-                && scupper_darwin::interface_index(&names[0]).is_ok()
-                && sockets.len() == 1,
-            "stale socket fixture lacks protected inode/live interface or has extra child sockets",
-        )?;
-    } else {
-        ensure(
-            fs::symlink_metadata(&socket).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
-            "utun negative fixture unexpectedly has corroborating socket",
-        )?;
-    }
-    p.kill_process(child.pid, child.start_time, deadline(2))?;
-    let until = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < until && scupper_darwin::sysctl_kern_proc_pid(child.pid)?.is_some() {
-        p.reap_children(deadline(1))?;
-        thread::sleep(Duration::from_millis(5));
-    }
-    write_json(
-        out,
-        if stale_socket {
-            "tool-utun-crosscheck-stale-negative.json"
-        } else {
-            "tool-utun-crosscheck-negative.json"
-        },
-        &json!({"pid":child.pid,"names":names,"socket_absent":!stale_socket,"child_socket_fds":sockets,"refusal":format!("{outcome:?}"),"utun_retained":child.utun}),
-    )?;
-    if stale_socket {
-        fs::remove_file(&socket)?;
-    }
-    ensure(
-        matches!(
-            outcome,
-            Err(SysError::Failed("native: utun cross-check unavailable"))
-        ) && child.utun.is_empty(),
-        if stale_socket {
-            "utun cross-check assertion: socket without child listener accepted"
-        } else {
-            "utun cross-check assertion: uncorroborated control-unit name accepted"
-        },
-    )
-}
-
 fn pin_rejections(out: &Path, result: &mut CaseResult) -> Result<()> {
     let directory = fixture(out).join("pin-rejections");
     fs::DirBuilder::new().mode(0o700).create(&directory)?;
@@ -855,6 +785,7 @@ fn pin_rejections(out: &Path, result: &mut CaseResult) -> Result<()> {
             b"",
             1024,
             deadline(2),
+            None,
         );
         ensure(
             matches!(observed, Err(SysError::Failed(text)) if text == expected),
@@ -886,6 +817,9 @@ fn worker_inner(out: &Path, mode: &str) -> Result<()> {
         "qualification job not parented to launchd/group leader",
     )?;
     journal_child(out, incarnation.pid)?;
+    if mode == "child" {
+        return super::child::worker(out);
+    }
     if mode == "contracts" {
         return super::contracts::worker(out);
     }
@@ -950,9 +884,10 @@ fn worker_inner(out: &Path, mode: &str) -> Result<()> {
         let m = fs::symlink_metadata(&socket)?;
         ensure(
             m.file_type().is_socket() && m.uid() == 0 && m.nlink() == 1,
-            "utun name lacks provisional wireguard socket corroboration",
+            "child UAPI socket metadata invalid",
         )?;
-        checks = json!({"utun_crosscheck_socket":socket,"uid":m.uid(),"socket":true});
+        p.identity(&child, deadline(2))?;
+        checks = json!({"uapi_socket":socket,"uid":m.uid(),"socket":true,"kernel_identity":true});
     }
     if mode == "process" {
         let wrong = StartTime {
@@ -1180,6 +1115,7 @@ pub(super) fn launch_job(out: &Path, mode: &str, keep_alive: bool) -> Result<(St
         + Duration::from_secs(match mode {
             "pf" => 23 * 60,
             "contracts" => 33 * 60,
+            "child" => 6 * 60,
             "pf-x" | "pf-x-stale" => 5 * 60,
             _ => 45,
         });
@@ -1343,7 +1279,7 @@ fn launchd(out: &Path, result: &mut CaseResult) -> Result<()> {
         evidence: vec![stop],
     };
     save_case(out, &measurement)?;
-    result.detail="launchd bootout/SIGKILL group disappearance measured; image/exe and guarded kills observed; child-owned utun control socket provisionally corroborated against protected, single-link wireguard socket and the child's AF_UNIX listener and live interface; non-real fixtures deliberately time out after 5 s without utun and cover retained partial identity; the planned OD5 fd handoff supersedes this qualification-only provisional check; Exit0 throttle is measurement only".into();
+    result.detail="launchd bootout/SIGKILL group disappearance measured; helper-created utun passed directly at fd 3; child kernel socket identity and own UAPI listener verified; non-real fixtures time out without a listener and retain partial identity; Exit0 throttle is measurement only".into();
     Ok(())
 }
 

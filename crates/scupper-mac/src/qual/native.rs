@@ -41,6 +41,8 @@ fn restore_service(out: &Path) -> String {
 }
 #[path = "base.rs"]
 mod base;
+#[path = "child.rs"]
+mod child;
 #[path = "contracts.rs"]
 mod contracts;
 #[path = "desc_controls_native.rs"]
@@ -120,6 +122,7 @@ impl Options {
             "smoke"
                 | "base"
                 | "tool"
+                | "child"
                 | "store"
                 | "pf"
                 | "pf-x"
@@ -131,7 +134,7 @@ impl Options {
             || options.after > max_arm_seconds(&options.group)
         {
             return Err(
-                "group must be smoke/base/tool/store/pf/pf-x/pf-x-stale/probe/probe-hijack/contracts; --after must be 1..1800 seconds (contracts: 1..3360)"
+                "group must be smoke/base/tool/child/store/pf/pf-x/pf-x-stale/probe/probe-hijack/contracts; --after must be 1..1800 seconds (contracts: 1..3360)"
                     .into(),
             );
         }
@@ -208,6 +211,8 @@ pub(super) fn dispatch(args: &[String]) -> Result<()> {
                 run_smoke(&options.out)
             } else if options.group == "tool" {
                 tool::run(&options.out)
+            } else if options.group == "child" {
+                child::run(&options.out)
             } else if options.group == "contracts" {
                 contracts::run(&options.out)
             } else if options.group == "store" {
@@ -1491,6 +1496,11 @@ fn classify_probe(
 ) -> Result<()> {
     let parsed = serde_json::from_str::<Value>(&evidence.stdout);
     if name == "utun-direct" {
+        if let Ok(value) = &parsed {
+            for line in super::probe::direct_lines(value) {
+                println!("{line}");
+            }
+        }
         result.iterations = u32::from(evidence.complete() && parsed.is_ok());
         result.detail = "direct utun measurements; required rows determine the verdict; no assumption promotion".into();
         result.verdict = if evidence.complete() {

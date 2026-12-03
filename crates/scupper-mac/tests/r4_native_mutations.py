@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Native tool mutation assertions, on disposable root-staged macOS runners only.
 
-Run as the runner user after staging /private/var/db/scupper-qual, in the dedicated tool-mutants CI group. Each experiment has its own preflight, binary identity,
+Run as the runner user after staging /private/var/db/scupper-qual, in the dedicated tool-mutants or child-mutants CI group. Each experiment has its own preflight, binary identity,
 fsynced resource journal and independently armed restore. Never run cargo as root.
 """
 from pathlib import Path
+import argparse
 import hashlib
 import json
 import os
@@ -24,15 +25,29 @@ MUTANTS = [
      "SIGCHLD unsafe disposition allowed spawn"),
     ("omit-cloexec-default", SOURCE, "            | libc::POSIX_SPAWN_CLOEXEC_DEFAULT", "",
      "CLOEXEC_DEFAULT assertion: raw/tool/NativePlatform inherited planted fd or lock dup"),
-    ("omit-utun-crosscheck", NATIVE,
-     "if crate::platform::runtime::utun_crosscheck(protected_socket).is_err() {",
-     "if false && crate::platform::runtime::utun_crosscheck(protected_socket).is_err() {",
-     "utun cross-check assertion: uncorroborated control-unit name accepted"),
-    ("accept-socket-without-child-listener", NATIVE,
-     "let child_listening = !listeners.is_empty() && listeners.iter().all(|path| *path == socket);",
-     "let child_listening = true;",
-     "utun cross-check assertion: socket without child listener accepted"),
+
 ]
+CHILD_MUTANTS = [
+    ("skip-socket-so", NATIVE, "socket.so != expected_so", "false",
+     "Q-CHILD-B"),
+    ("accept-name-alone", NATIVE, "        let expected_so = held.handle.so();",
+     '        if scupper_darwin::interface_index(&child.utun).is_ok() { return Ok(Tunnel { name: child.utun.parse().map_err(|_| SysError::Unknown)?, generation: TunnelGeneration::new(child.generation).map_err(|_| SysError::Unknown)? }); }\n        let expected_so = held.handle.so();',
+     "Q-CHILD-EMPTY"),
+    ("release-live-child", NATIVE, 'if current.is_some() {', 'if false && current.is_some() {',
+     "Q-CHILD-H"),
+    ("accept-empty-utun", NATIVE, 'if matches == 0 {', 'if false && matches == 0 {',
+     "Q-CHILD-EMPTY"),
+    ("reader-clears-cloexec", SOURCE, "cloexec: status & PROC_FP_CLEXEC != 0",
+     "cloexec: status & PROC_FP_CLEXEC == u32::MAX", "Q-CHILD-A"),
+    ("race-is-pass", NATIVE, "            result => return result,",
+     "            Err(error) if socket_race(&error) => return Ok(()),\n            result => return result,",
+     "Q-CHILD-G"),
+    ("ready-without-listener", NATIVE, "            if ready {",
+     "            if ready || child.pid > 1 {", "Q-CHILD-STALE"),
+    ("listener-any-path", NATIVE, ".is_some_and(|p| p == expected)",
+     ".is_some_and(|p| p == expected || !p.as_os_str().is_empty())", "Q-CHILD-WRONG-PATH"),
+]
+
 
 
 def command(args, *, check=True):
@@ -50,7 +65,7 @@ def parse_worker_record(name, failure, diagnostics):
     return json.loads(failure.stdout)
 
 
-def experiment(name, expected):
+def experiment(name, expected, *, child=False):
     started = time.monotonic()
     build = command(["cargo", "build", "-p", "scupper-mac", "--bin",
                      "scupper-mac-qual", "--features", "qualification", "--locked"])
@@ -66,7 +81,7 @@ def experiment(name, expected):
     executed = []
     # Helper provenance comes from the top-level built-binaries manifest covering
     # qual-out; these experiment manifests additionally prove each installed copy.
-    for binary in [ROOT / "target/debug/scupper-mac-qual", ROOT / "qual-out/abi-probe", ROOT / "qual-out/tool-child", ROOT / "qual-out/tool-child-utun", ROOT / "qual-out/tool-child-utun-stale"]:
+    for binary in [ROOT / "target/debug/scupper-mac-qual", ROOT / "qual-out/abi-probe", ROOT / "qual-out/tool-child", ROOT / "qual-out/wireguard-go", *sorted((ROOT / "qual-out").glob("child-*"))]:
         digest = hashlib.sha256(binary.read_bytes()).hexdigest()
         built.append(f"{digest}  {binary.name}\n")
         (manifests / "built-binaries-sha256.txt").write_text("".join(built))
@@ -82,10 +97,16 @@ def experiment(name, expected):
     try:
         privileged([executable, "preflight", *args])
         privileged([executable, "arm", "--after", "600", *args])
-        result = privileged([executable, "r4-tools", *args], check=False)
-        stderr = privileged(["/bin/cat", str(out / "tool-worker-tools.stderr.log")], check=False)
-        failure = privileged(["/bin/cat", str(out / "tool-worker-tools.json")], check=False)
-        status = privileged(["/bin/launchctl", "print", "system/net.scupper.qual.r4-tools"], check=False)
+        mode = "child" if child else "tools"
+        action = ["run", "--group", "child"] if child else ["r4-tools"]
+        result = privileged([executable, *action, *args], check=False)
+        if child:
+            for line in result.stdout.splitlines():
+                if line.startswith("Q-CHILD-"):
+                    print(line, flush=True)
+        stderr = privileged(["/bin/cat", str(out / f"tool-worker-{mode}.stderr.log")], check=False)
+        failure = privileged(["/bin/cat", str(out / f"tool-worker-{mode}.json")], check=False)
+        status = privileged(["/bin/launchctl", "print", f"system/net.scupper.qual.r4-{mode}"], check=False)
         diagnostics = (f"{name}: controller stderr:\n{result.stderr}"
                        f"\nworker stderr (read rc={stderr.returncode}):\n{stderr.stdout}{stderr.stderr}"
                        f"\nlaunchd job status (rc={status.returncode}):\n{status.stdout}{status.stderr}"
@@ -95,7 +116,13 @@ def experiment(name, expected):
             assert result.returncode == 0, result.stderr + stderr.stdout
         else:
             record = parse_worker_record(name, failure, diagnostics)
-            assert result.returncode != 0 and expected in record.get("error", ""), (name, result.stderr, record)
+            if child:
+                observed = privileged(["/bin/cat", str(out / f"{expected}.json")])
+                case = json.loads(observed.stdout)
+                assert result.returncode != 0 and case["verdict"] == "contract_violation", (name, record, case)
+                (LOGS / f"{name}-case.json").write_text(observed.stdout)
+            else:
+                assert result.returncode != 0 and expected in record.get("error", ""), (name, result.stderr, record)
             if name == "omit-cloexec-default":
                 # Each path must independently detect BOTH deliberately inheritable
                 # descriptors. Do not credit an earlier raw-spawn failure alone.
@@ -124,20 +151,24 @@ def experiment(name, expected):
 if __name__ == "__main__":
     assert platform.system() == "Darwin", "native mutations require macOS"
     assert ENV.get("GITHUB_ACTIONS") == "true" and ENV.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--group", choices=("tool", "child"), required=True)
+    group = parser.parse_args().group
+    LOGS = ROOT / f"qual-out/r4-native-{group}-mutations"
     LOGS.mkdir(parents=True, exist_ok=True)
     originals = {path: path.read_bytes() for path in [SOURCE, NATIVE]}
     try:
-        for name, path, before, after, expected in MUTANTS:
+        for name, path, before, after, expected in (CHILD_MUTANTS if group == "child" else MUTANTS):
             source = originals[path].decode()
             assert source.count(before) == 1, (name, "mutation anchor not unique")
             path.write_text(source.replace(before, after))
             try:
-                experiment(name, expected)
+                experiment(name, expected, child=name in {row[0] for row in CHILD_MUTANTS})
             finally:
                 path.write_bytes(originals[path])
     finally:
         for path, original in originals.items():
             path.write_bytes(original)
     assert all(path.read_bytes() == original for path, original in originals.items())
-    experiment("restored-baseline", None)
-    print("RESTORED: exact native/sys.rs bytes; native raw/tool/spawn baseline passed", flush=True)
+    experiment(f"restored-{group}-baseline", None, child=group == "child")
+    print("RESTORED: exact native/sys.rs bytes; selected native baseline passed", flush=True)

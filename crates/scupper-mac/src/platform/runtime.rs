@@ -205,17 +205,6 @@ pub fn pin_identity(meta: &PinMetadata, exe: super::ExeId) -> bool {
 pub fn pin_digest(actual: [u8; 32], reviewed: [u8; 32]) -> bool {
     actual == reviewed
 }
-/// A control-unit inference needs provisional corroboration from the child's listening wireguard socket.
-///
-/// # Errors
-/// Missing or unprotected corroborating evidence cannot authorize a utun name.
-pub fn utun_crosscheck(protected_socket: bool) -> Result<(), SysError> {
-    if !protected_socket {
-        return Err(SysError::Failed("native: utun cross-check unavailable"));
-    }
-    Ok(())
-}
-
 /// Update the image before any fallible post-spawn validation.
 pub fn record_observation(child: &mut Child, observed: &ProcInfo) {
     let retained = if child.start_time == observed.start {
@@ -228,15 +217,6 @@ pub fn record_observation(child: &mut Child, observed: &ProcInfo) {
     // Exiting/zombie observations have no new image; retain the last validated
     // image for this identity so a partial failure cannot erase spawn history.
     child.image = observed.image.or(retained);
-}
-
-/// Derive a utun name only from an observed matching kernel-control socket.
-#[must_use]
-pub fn utun_name(name: &[u8], unit: u32) -> Option<String> {
-    if name.split(|b| *b == 0).next()? != b"com.apple.net.utun_control" || !name.contains(&0) {
-        return None;
-    }
-    unit.checked_sub(1).map(|index| format!("utun{index}"))
 }
 
 /// Map bounded tool evidence. Missing status or bytes cannot confirm an effect.
@@ -470,23 +450,9 @@ mod tests {
         ));
     }
     #[test]
-    fn utun_requires_control_and_nonzero_unit() {
-        assert_eq!(
-            utun_name(b"com.apple.net.utun_control\0", 1),
-            Some("utun0".into())
-        );
-        assert_eq!(utun_name(b"com.apple.net.utun_control\0", 0), None);
-        assert_eq!(utun_name(b"other\0", 1), None);
-    }
-    #[test]
     fn self_dup_is_rejected() {
         assert!(!valid_fd_action(10, 10));
         assert!(valid_fd_action(10, 3));
-    }
-    #[test]
-    fn utun_requires_corroborating_evidence() {
-        assert!(utun_crosscheck(true).is_ok());
-        assert!(utun_crosscheck(false).is_err());
     }
     fn metadata() -> PinMetadata {
         PinMetadata {

@@ -136,8 +136,10 @@ and its pid/start identity immediately afterward. Self-spawned holder and accept
 helpers retain the exec grant. There is a spawn-to-journal interval for the direct
 child; scoped recovery and the interface comparison remain required.
 Stdin/stdout go to `/dev/null`; stderr is continuously drained to a 64 KiB file
-per child, with discarded-byte counts retained. Darwin does not expose a remote
-F_GETFD operation here, so the child's fd 3 flags are recorded as `not observable`.
+per child, with discarded-byte counts retained. The C probe retains its original `not observable` remote-F_GETFD field.
+Q-CHILD-A reads PROC_FP_CLEXEC through the same reader on fd 3 (clear) and
+on the helper's held source (set). The reader and ABI comparison share named
+status-offset and bit constants, including the socket record's fileinfo base.
 
 The `direct-result` rows carry `pass`, `fail` or `env_error` plus raw values.
 They cover three seconds of child liveness, the five-second UAPI deadline,
@@ -184,27 +186,97 @@ actual scheduling/IPC delays remain visible. The bounded command capture is
 include n=64, and pf-eexist records a deliberately stale release against an
 otherwise harness-owned live token, including reissued-value effects and text.
 
-Native tool mutation experiments run only in the `tool-mutants` matrix group on
-both runners, with `continue-on-error: false`. Its job timeout is 75 minutes;
-the mutation step has 18 minutes. The manifest reserves 42 minutes for setup,
-export and artifact checks; the separate restore step allows 10 minutes.
-Its step ceilings total 37 setup + 18 experiments + 10 restore + 1 export +
-4 checks = 70 minutes. The review estimated
-6–10 minutes for four experiments; scaling to five gives 7.5–12.5 minutes before
-crediting the removed 45-second failure polls. Eighteen minutes adds margin;
-the first runner timings must be used to revise this provisional budget.
+Native mutation experiments run in separate `tool-mutants` and `child-mutants`
+matrix groups on both runners, with `continue-on-error: false`. Tool mutations
+have 18 minutes for two experiments and one restored baseline. Their ceilings
+are 37 setup + 18 experiments + 10 restore + 1 export + 4 checks = 70 minutes
+within a 75-minute job. Child mutations have 40 minutes for eight experiments
+and one restored baseline, separately from the tool work. Their ceilings are
+37 + 40 + 10 + 1 + 4 = 92 minutes within a 100-minute job. This allows about
+4.4 minutes per child experiment, above the earlier 3.6-minute allowance.
+The manifest and workflow budget tests enforce both counts and ceilings;
+per-experiment timings remain necessary to assess runner scheduling costs.
 Each experiment logs build/preflight/arm/assertion/restore wall time, has its own
 restore service, and stops that service only after successful restore. The
 ordinary `tool` cell has its own fresh preflight and never runs these mutants.
 
-The utun cross-check is qualification-only provisional corroboration. It requires
-a protected root-owned runtime directory, a root-owned single-link socket, a live
-interface index and exactly one matching AF_UNIX stream listener in the owned
-child's fd table. SDK layout evidence includes the UNIX bound address and
-SO_ACCEPTCONN option. Absent and stale socket fixtures require the specific
-cross-check refusal. The planned OD5 fd handoff supersedes this check; no production
-assumption is promoted here. The portable boolean-passthrough utun mutant was
-dropped because only native wiring mutations exercise these observations.
+The native helper creates and retains the utun. It directly spawns wireguard-go
+with `-f <actual name>`, `WG_TUN_FD=3`, and a high-fd-to-3 dup2 action. The fixed
+tool environment does not include WG_TUN_FD. Signal defaults exclude SIGKILL and
+SIGSTOP, the signal mask is empty, and CLOEXEC_DEFAULT closes unlisted fds.
+Utun socket creation takes the same serialization guard as every native and
+qualification Command spawn. The raw descriptor is marked close-on-exec and
+duplicated high before releasing the guard; no helper spawn can cross that
+window. The artifact source checks enforce coverage of every spawn site.
+All Rust allocation precedes the synchronous libc spawn; no Rust callback runs
+in its child context. A failed spawn closes the reservation only when no child
+can hold fd 3. Once a child exists, the helper retains the reservation until
+`release_utun` sees a reap receipt or confirmed absence.
+
+Readiness requires the child's own SO_ACCEPTCONN AF_UNIX listener at the
+helper-known UAPI path. Identity checks every child utun socket against the
+held kernel socket identity and unit, permits duplicate descriptors, and rejects
+an empty set. It brackets the scan with start/group/state and exec-version
+checks, re-reads each socket to reject observed replacement races, verifies the
+held fd's UTUN_OPT_IFNAME, and requires a live interface index. Neither the
+interface name nor a stale socket inode can establish socket identity.
+Identity retries only incomplete fd inventory/observation/re-read snapshots,
+starting over at most three times within the original deadline. Mismatches and
+empty socket sets refuse immediately. Exhausted races deliberately fail closed;
+readiness can retry them within its deadline but never credits them as identity.
+B measures 1,000 real-child identities over at least three seconds and records
+failures by reason. Any remaining failure makes B fail.
+
+The `child` group runs Q-CHILD part 1 under launchd on both runner versions:
+
+| Case | Measurement |
+| --- | --- |
+| Q-CHILD-A | Observed executable path, main-image UUID and helper parent; fd 3 clear and source set through the same close-on-exec reader |
+| Q-CHILD-B | Nonempty shared socket/unit census, high CLOEXEC source, independent socket differs; expected-so substitution rejects a different socket with unit/name unchanged |
+| Q-CHILD-C | Held unit rejects a contender with EBUSY |
+| Q-CHILD-D | SIGKILL invalidates identity; helper still holds interface/unit; explicit release removes it within two seconds |
+| Q-CHILD-E | Helper group contains exactly helper and child initially and before kill; late ppid descendant census contains only the child |
+| Q-CHILD-F | Real `/sbin/pfctl -n -f -` through the production tool runner, observed while stdin is open, inherits no utun or deliberately inheritable sentinel |
+| Q-CHILD-G | Matching fd 3, stable foreign utun at fd 200 and 128 churning sockets: 1,000 reads, zero successes, nonzero race refusals, reasons counted separately |
+| Q-CHILD-H | Live release and second spawn both refused; identity retained |
+| Q-CHILD-NO-LISTENER | Shared utun without a UAPI listener fails readiness |
+| Q-CHILD-STALE | Shared utun and protected bound socket inode without listening fails readiness |
+| Q-CHILD-WRONG-PATH | Shared utun and accepting listener at another path; readiness must time out while identity passes |
+| Q-CHILD-INDEPENDENT | Child substitutes an independent utun and opens the expected listener: refused |
+| Q-CHILD-EMPTY | Child closes the handed-off socket and opens the expected listener: refused |
+
+The readiness mutation successors are `ready-without-listener` (STALE) and
+`listener-any-path` (WRONG-PATH). The other child mutations clear the reader's
+close-on-exec observation (A), remove socket equality (B), accept a name alone
+(EMPTY), release a live reservation (H), accept an empty socket set (EMPTY),
+and turn an exhausted race into success (G). These kills need native CI.
+The unit comparison and zero-so comparison are deliberate equivalent mutants:
+kernel socket equality implies unit equality, and creation rejects a zero held
+identity. A skipped unreadable fd would still encounter G's stable foreign utun;
+`race-is-pass` tests the authorization failure directly. The native contract
+harness runs its shared contracts without skipping utun handoff.
+
+Readiness negatives require `TimedOut`; INDEPENDENT and EMPTY require their
+specific mismatch/empty refusal. B requires the exact substituted-so mismatch;
+H requires the held-reservation and live-child errors. Raw rows retain each
+reason and the checker rejects unrelated errors.
+
+Each new child result is saved in `child-rows.json` and its case JSON. The
+artifact checker requires complete unique rows and recomputes their statuses
+and iteration counts. After fixture cleanup, the worker publishes each final case once. The controller prints compact `id status key=value…`
+rows to stdout. Q-PROBE-UTUN-DIRECT also prints each required and measurement
+row to stdout, with only safe scalar observations; full probe rows remain in
+its evidence JSON. Key assignments are redacted before logging.
+
+The child cell reserves 41 minutes setup, 14 run, 10 restore, 1 export and 4
+artifact/check minutes within its 75-minute timeout. Its 13 case minutes plus
+case slack and bounded final recovery fit the manifest. Independent recovery
+is armed for 1,800 seconds. The same workflow-ceiling and manifest-budget tests
+cover this group. Native kernel measurements still require reviewed results on
+24H232 and 25G332; cross-compilation alone does not establish them.
+The helper-death/both-dead reservation residual is measured by
+Q-PROBE-UTUN-DIRECT (`holder_killed`, `held_after_holder`, `release_after_both`).
+Q-CHILD-D measures child death while the helper remains alive.
 
 Q-LOCK also records every ancestor of both `/Library/Application Support` and
 `/private/var/db` and whether a hypothetical root:wheel 0755 child beneath each

@@ -236,7 +236,7 @@ mod tests {
         assert_eq!(manifest.cell_budget_minutes - manifest.overhead_minutes, 18);
         assert_eq!(MAX_FINAL_RESTORE_SECONDS, 600);
         assert_eq!(max_final_restore_seconds("probe"), 240);
-        assert_eq!(manifest.cases.len(), 36);
+        assert_eq!(manifest.cases.len(), 50);
         let tools: Vec<_> = manifest
             .cases
             .iter()
@@ -296,7 +296,9 @@ mod tests {
         assert!(manifest.budgets_fit());
         let workflow = include_str!("../../../../.github/workflows/ci.yml");
         assert!(workflow.contains("runner: [macos-15, macos-26]"));
-        assert!(workflow.contains("tool-mutants, store, pf, pf-x, pf-x-stale, probe"));
+        assert!(
+            workflow.contains("tool-mutants, child-mutants, store, pf, pf-x, pf-x-stale, probe")
+        );
         assert!(workflow.contains("matrix.group == 'store' && 10"));
         // Every group whose worker starts via launch_job needs the bootstrap helper.
         let helper = workflow
@@ -404,49 +406,56 @@ mod tests {
     #[test]
     fn native_mutants_have_an_isolated_ci_budget() -> Result<(), Box<dyn std::error::Error>> {
         let manifest = Manifest::bundled()?;
-        let budget = manifest
-            .group_budgets
-            .get("tool-mutants")
-            .ok_or("mutation budget")?;
-        let experiment = manifest
-            .cases
-            .iter()
-            .find(|c| c.group == "tool-mutants")
-            .ok_or("mutation case")?;
-        assert_eq!(experiment.minimum_iterations, 5);
         let workflow = include_str!("../../../../.github/workflows/ci.yml");
         let native = workflow
             .split("  macos-native:")
             .nth(1)
             .ok_or("native CI job")?;
         assert!(native.contains("runner: [macos-15, macos-26]"));
-        assert!(native.contains(
-            "group: [smoke, base, tool, tool-mutants, store, pf, pf-x, pf-x-stale, probe, probe-hijack, contracts]"
-        ));
-        assert!(native.contains(&format!(
-            "matrix.group == 'probe' && 77 || {}",
-            budget.cell_budget_minutes
-        )));
+        assert!(native.contains("group: [smoke, base, tool, child, tool-mutants, child-mutants, store, pf, pf-x, pf-x-stale, probe, probe-hijack, contracts]"));
         assert!(native.contains("continue-on-error: ${{ matrix.group == 'probe-hijack' }}"));
-        let step = native
-            .split("- name: Kill native tool")
-            .nth(1)
-            .ok_or("mutant step")?
-            .split("- name: Preflight")
-            .next()
-            .ok_or("step boundary")?;
-        assert!(step.contains("if: matrix.group == 'tool-mutants'"));
-        assert!(step.contains(&format!("timeout-minutes: {}", experiment.budget_minutes)));
-        let mut insufficient = Manifest::bundled()?;
-        insufficient
-            .group_budgets
-            .get_mut("tool-mutants")
-            .ok_or("mutation budget")?
-            .cell_budget_minutes = budget.overhead_minutes + experiment.budget_minutes;
-        assert!(
-            !insufficient.budgets_fit(),
-            "mutants need recovery margin too"
-        );
+        for (group, count, minutes, title) in [
+            (
+                "tool-mutants",
+                3,
+                18,
+                "Kill native tool spawn mutants and confirm restored baseline",
+            ),
+            (
+                "child-mutants",
+                9,
+                40,
+                "Kill native child mutants and confirm restored baseline",
+            ),
+        ] {
+            let budget = manifest.group_budgets.get(group).ok_or("mutation budget")?;
+            let experiment = manifest
+                .cases
+                .iter()
+                .find(|c| c.group == group)
+                .ok_or("mutation case")?;
+            assert_eq!(experiment.minimum_iterations, count);
+            assert_eq!(experiment.budget_minutes, minutes);
+            let step = native
+                .split(&format!("- name: {title}"))
+                .nth(1)
+                .ok_or("mutant step")?
+                .split("      - name:")
+                .next()
+                .ok_or("step boundary")?;
+            assert!(step.contains(&format!("if: matrix.group == '{group}'")));
+            assert!(step.contains(&format!("timeout-minutes: {minutes}")));
+            let mut insufficient = Manifest::bundled()?;
+            insufficient
+                .group_budgets
+                .get_mut(group)
+                .ok_or("mutation budget")?
+                .cell_budget_minutes = budget.overhead_minutes + experiment.budget_minutes;
+            assert!(
+                !insufficient.budgets_fit(),
+                "mutants need recovery margin too"
+            );
+        }
         Ok(())
     }
 

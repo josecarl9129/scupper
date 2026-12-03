@@ -59,6 +59,8 @@ fn spawn_command(
     args: &[&str],
     has_input: bool,
 ) -> std::io::Result<std::process::Child> {
+    #[cfg(target_os = "macos")]
+    let _spawn_guard = scupper_darwin::spawn_guard();
     Command::new(program)
         .args(args)
         .env_clear()

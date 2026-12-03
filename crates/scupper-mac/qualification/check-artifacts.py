@@ -10,6 +10,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from direct_artifacts import validate_direct
+from child_artifacts import REQUIRED as CHILD_CASES, validate_child
 from desc_artifacts import validate_desc_rows, validate_hidden_rows
 from flush_artifacts import validate_flush_outcomes
 from ruleset_artifacts import validate_ruleset_abi
@@ -243,6 +244,13 @@ else:
                     validate_hidden_rows(json.loads(evidence.read_text()), verdict, depth=depth)
             except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
                 identity_errors.append(f"{case}: invalid hidden evidence: {error}")
+
+    if list(root.glob("Q-CHILD-*.json")) or (root / "child-rows.json").exists():
+        try:
+            validate_child(json.loads((root / "child-rows.json").read_text()),
+                           {case: json.loads((root / (case + ".json")).read_text()) for case in CHILD_CASES})
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            identity_errors.append(f"Q-CHILD: invalid child evidence: {error}")
 
     direct_case = root / "Q-PROBE-UTUN-DIRECT.json"
     if direct_case.exists():

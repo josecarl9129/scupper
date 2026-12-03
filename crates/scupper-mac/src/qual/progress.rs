@@ -3,6 +3,21 @@ use super::{CaseResult, redact};
 use std::collections::BTreeSet;
 
 pub(super) fn line(result: &CaseResult) -> String {
+    if result.case.starts_with("Q-CHILD-") {
+        let status = match result.verdict {
+            super::Verdict::AssumptionHolds => "pass",
+            super::Verdict::ContractViolation => "fail",
+            _ => "env_error",
+        };
+        return format!(
+            "{} {status} {}",
+            result.case,
+            redact(&result.detail)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+    }
     let detail = redact(&result.detail)
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -70,6 +85,15 @@ mod tests {
         assert!(!summary.contains("fixture-secret"));
         assert!(!summary.contains('\n'));
         assert_eq!(summary.split(": ").last().unwrap().chars().count(), 240);
+    }
+
+    #[test]
+    fn child_summary_has_compact_status_and_redacts_values() {
+        let mut row = result("Q-CHILD-G", "attempts=1000\nprivate_key=fixture-secret");
+        row.verdict = super::super::Verdict::AssumptionHolds;
+        let summary = line(&row);
+        assert!(summary.starts_with("Q-CHILD-G pass attempts=1000 "));
+        assert!(!summary.contains("fixture-secret") && !summary.contains('\n'));
     }
 
     #[test]

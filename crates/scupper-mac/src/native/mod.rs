@@ -21,7 +21,7 @@ use crate::{
 use scupper_core::mac::{
     PhysicalInterface, Tunnel, TunnelGeneration, policy::AnchorText, verify::Observations,
 };
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::fs::MetadataExt;
 use std::{
     collections::BTreeSet,
     net::SocketAddrV4,
@@ -41,20 +41,10 @@ pub(crate) const PRODUCTION_CONTROL: &str = "/private/var/db/scupper/run/scupper
 
 const UNIMPLEMENTED: SysError = SysError::Failed("native: not implemented");
 
-// The planned OD5 handoff supersedes this qualification-only provisional check.
-fn corroborating_socket(name: &str, listeners: &[PathBuf]) -> bool {
-    let socket = Path::new("/var/run/wireguard").join(format!("{name}.sock"));
-    let directory = std::fs::symlink_metadata("/var/run/wireguard")
-        .is_ok_and(|m| m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0);
-    // wireguard-go keeps several descriptors for its one UAPI listener (ListenUnix,
-    // then File() and FileListener() dups), so require every unix listener the
-    // child holds to be the expected path, and at least one to exist.
-    let child_listening = !listeners.is_empty() && listeners.iter().all(|path| *path == socket);
-    directory
-        && child_listening
-        && scupper_darwin::interface_index(name).is_ok()
-        && std::fs::symlink_metadata(&socket)
-            .is_ok_and(|m| m.file_type().is_socket() && m.uid() == 0 && m.nlink() == 1)
+struct HeldUtun {
+    handle: scupper_darwin::UtunHandle,
+    pid: u32,
+    version: Option<image::Identifier>,
 }
 
 /// Fixed native filesystem namespace; future methods derive their paths here.
@@ -125,6 +115,9 @@ pub struct NativePlatform {
     lock: Option<ManuallyDrop<std::fs::File>>,
     control: Option<UnixListener>,
     records: Records<scupper_darwin::Spawned>,
+    utun: Option<HeldUtun>,
+    #[cfg(feature = "qualification")]
+    utun_so_override: Option<u64>,
     pins: Vec<TrustedExecutable>,
     child_pin: PathBuf,
     storage: crate::platform::storage::darwin::Storage,
@@ -175,6 +168,9 @@ impl NativePlatform {
             lock: None,
             control: None,
             records: Records::default(),
+            utun: None,
+            #[cfg(feature = "qualification")]
+            utun_so_override: None,
             pins: Vec::new(),
             storage: crate::platform::storage::darwin::Storage::default(),
             child_pin: crate::platform::DEFAULT_CHILD_PATH.into(),
@@ -274,6 +270,7 @@ impl NativePlatform {
     /// # Errors
     /// Rejects untrusted paths and exhausted deadlines before spawn.
     #[cfg(feature = "qualification")]
+    #[allow(clippy::too_many_arguments)]
     pub fn run_tool(
         &mut self,
         family: Tool,
@@ -282,6 +279,7 @@ impl NativePlatform {
         input: &[u8],
         cap: usize,
         deadline: Deadline,
+        observer: Option<&mut dyn FnMut(&scupper_darwin::Spawned)>,
     ) -> Result<tool::ToolResult, SysError> {
         if !matches!(
             path.to_str(),
@@ -293,7 +291,41 @@ impl NativePlatform {
         if self.pins.iter().any(|p| p.path == path) {
             self.check_pin(path, deadline)?;
         }
-        tool::run(&mut self.records, family, path, argv, input, cap, deadline)
+        tool::run_observed(
+            &mut self.records,
+            family,
+            path,
+            argv,
+            input,
+            cap,
+            deadline,
+            observer,
+        )
+    }
+    /// Read the reservation for fd and kernel identity qualification.
+    #[cfg(feature = "qualification")]
+    #[must_use]
+    pub fn qualification_utun(&self) -> Option<&scupper_darwin::UtunHandle> {
+        self.utun.as_ref().map(|u| &u.handle)
+    }
+    /// Observe an accepting listener through the retained child capability.
+    ///
+    /// # Errors
+    /// Missing ownership or incomplete libproc evidence fails closed.
+    #[cfg(feature = "qualification")]
+    pub fn qualification_listener(&self, child: &Child, expected: &Path) -> Result<bool, SysError> {
+        let owned = self
+            .records
+            .children
+            .iter()
+            .find(|c| c.pid() == child.pid)
+            .ok_or(SysError::Failed("native: child record missing"))?;
+        child_listener(owned, expected)
+    }
+    /// Substitute only the expected socket identity, retaining real fd observations.
+    #[cfg(feature = "qualification")]
+    pub fn qualification_utun_so(&mut self, value: Option<u64>) {
+        self.utun_so_override = value;
     }
     /// Borrow the held lifetime lock for noninheritance qualification.
     #[cfg(feature = "qualification")]
@@ -486,103 +518,52 @@ impl NativePlatform {
         }
         self.observe_child_utun(index, deadline)
     }
-    // Qualification-only provisional corroboration, to be replaced by the OD5
-    // utun fd handoff (see the foreground launch in spawn).
     fn observe_child_utun(&mut self, index: usize, deadline: Deadline) -> Result<Child, SysError> {
-        let pid = self.records.history[index].pid;
-        let version = scupper_darwin::proc_identifier(pid)
-            .ok()
-            .and_then(|bytes| image::identifier(&bytes).ok())
-            .ok_or(SysError::Failed("native: child exec version"))?;
-        if self.records.history[index]
-            .image
-            .is_none_or(|i| i != version.image)
-        {
+        let child = self.records.history[index].clone();
+        let version = child_version(child.pid)?;
+        if child.image != Some(version.image) {
             return Err(SysError::Failed("native: child exec changed"));
         }
-        let mut crosscheck_missing = false;
+        self.utun
+            .as_mut()
+            .ok_or(SysError::Failed("native: utun not held"))?
+            .version = Some(version);
         loop {
-            if let Err(error) = self.expired(deadline) {
-                return Err(if crosscheck_missing {
-                    SysError::Failed("native: utun cross-check unavailable")
-                } else {
-                    error
-                });
+            self.expired(deadline)?;
+            match self.identity(&child, deadline) {
+                Err(error) if socket_race(&error) => {
+                    self.pause(Duration::from_millis(1), deadline);
+                    continue;
+                }
+                result => {
+                    result?;
+                }
             }
-            let mut listeners = Vec::new();
-            let mut names = BTreeSet::new();
             let owned = self
                 .records
                 .children
                 .iter()
-                .find(|c| c.pid() == pid)
+                .find(|c| c.pid() == child.pid)
                 .ok_or(SysError::Failed("native: child record missing"))?;
-            for fd in owned
-                .socket_fds()
-                .map_err(|_| SysError::Failed("native: child fd inventory"))?
-            {
-                if let Some(path) = owned
-                    .unix_listener(fd)
-                    .map_err(|_| SysError::Failed("native: child unix listener unreadable"))?
-                {
-                    listeners.push(path);
-                }
-                if let Some(control) = owned
-                    .control_socket(fd)
-                    .map_err(|_| SysError::Failed("native: child socket observation incomplete"))?
-                    && let Some(name) =
-                        crate::platform::runtime::utun_name(&control.name, control.unit)
-                {
-                    names.insert(name);
-                }
-            }
-            if names.len() > 1 {
-                return Err(SysError::Failed("native: ambiguous child utun"));
-            }
-            if let Some(name) = names.into_iter().next() {
-                let current = scupper_darwin::sysctl_kern_proc_pid(pid)
-                    .map_err(|_| SysError::Failed("native: utun identity"))?
-                    .ok_or(SysError::Failed("native: child gone"))?;
-                if current.translated {
-                    let _ = self
-                        .records
-                        .children
-                        .last_mut()
-                        .map(scupper_darwin::Spawned::kill);
-                    return Err(SysError::Failed("native: translated child refused"));
-                }
-                let observed = observe_image(
-                    decode(&current).map_err(|_| SysError::Failed("native: child identity"))?,
-                )
-                .map_err(|_| SysError::Failed("native: child image"))?
-                .ok_or(SysError::Failed("native: child image disappeared"))?;
-                let unchanged = observed.start == self.records.history[index].start_time
-                    && observed.image == self.records.history[index].image
-                    && observed.pgid == self.records.history[index].pgid
-                    && observed.ppid == std::process::id();
-                record_observation(&mut self.records.history[index], &observed);
-                if !unchanged {
-                    return Err(SysError::Failed("native: utun child changed"));
-                }
-                let after = scupper_darwin::proc_identifier(pid)
-                    .ok()
-                    .and_then(|bytes| image::identifier(&bytes).ok())
-                    .ok_or(SysError::Failed("native: child exec version"))?;
-                if after != version {
-                    return Err(SysError::Failed("native: child exec changed"));
-                }
-                let protected_socket = corroborating_socket(&name, &listeners);
-                if crate::platform::runtime::utun_crosscheck(protected_socket).is_err() {
-                    crosscheck_missing = true;
-                    self.pause(Duration::from_millis(10), deadline);
+            let expected = Path::new("/var/run/wireguard").join(format!("{}.sock", child.utun));
+            let ready = match child_listener(owned, &expected) {
+                Err(error) if socket_race(&error) => {
+                    self.pause(Duration::from_millis(1), deadline);
                     continue;
                 }
-                self.records.history[index].utun = name;
-                self.expired(deadline)?;
-                if self.records.history[index].boot.is_none() {
+                result => result?,
+            };
+            match self.identity(&child, deadline) {
+                Err(error) if socket_race(&error) => continue,
+                result => {
+                    result?;
+                }
+            }
+            if ready {
+                if child.boot.is_none() {
                     return Err(SysError::Failed("native: spawned boot unknown"));
                 }
-                return Ok(self.records.history[index].clone());
+                return Ok(child);
             }
             self.pause(Duration::from_millis(10), deadline);
         }
@@ -1250,8 +1231,24 @@ impl Platform for NativePlatform {
         self.trace_call("spawned_children");
         &self.records.history
     }
-    fn release_utun(&mut self, _deadline: Deadline) -> Result<(), SysError> {
-        // The next round creates the held utun handle; none exists yet.
+    fn release_utun(&mut self, deadline: Deadline) -> Result<(), SysError> {
+        self.trace_call("release_utun");
+        let Some(held) = &self.utun else {
+            return Ok(());
+        };
+        let pid = held.pid;
+        self.expired(deadline)?;
+        if self.records.children.iter().any(|c| c.pid() == pid) {
+            // A zombie is not a reap receipt. Only definite kernel absence may
+            // settle a still-owned record without waitpid evidence.
+            let current = scupper_darwin::sysctl_kern_proc_pid(pid)
+                .map_err(|_| SysError::Failed("native: release child observation"))?;
+            if current.is_some() {
+                return Err(SysError::Failed("native: child may hold utun"));
+            }
+        }
+        self.expired(deadline)?;
+        self.utun = None;
         Ok(())
     }
     fn spawn(
@@ -1281,6 +1278,13 @@ impl Platform for NativePlatform {
         {
             return Err(SysError::Failed("native: spawn attributes"));
         }
+        if self.utun.is_some() {
+            return Err(SysError::Failed("native: utun already held"));
+        }
+        // Create before blocking pin reads. Until posix_spawn succeeds the local
+        // handle is unshared and RAII closes it on every failure.
+        let utun =
+            scupper_darwin::utun_create().map_err(|_| SysError::Failed("native: utun create"))?;
         let pin = self.child_pin.clone();
         self.check_pin(&pin, deadline).map_err(child_pin_error)?;
         let before = self.executable_id(&pin, deadline).ok();
@@ -1291,18 +1295,35 @@ impl Platform for NativePlatform {
             .map_err(|_| SysError::Failed("native: child stdio"))?;
         let null = scupper_darwin::high_fd(null.into())
             .map_err(|_| SysError::Failed("native: child stdio fd"))?;
-        let actions = [0, 1, 2].map(|target| scupper_darwin::FdAction {
-            source: null.as_fd(),
-            target,
-        });
+        let actions = [
+            scupper_darwin::FdAction {
+                source: utun.as_fd(),
+                target: 3,
+            },
+            scupper_darwin::FdAction {
+                source: null.as_fd(),
+                target: 0,
+            },
+            scupper_darwin::FdAction {
+                source: null.as_fd(),
+                target: 1,
+            },
+            scupper_darwin::FdAction {
+                source: null.as_fd(),
+                target: 2,
+            },
+        ];
         self.expired(deadline)?;
+        let argv = ["wireguard-go", "-f", utun.name()];
         let launch = scupper_darwin::Launch {
-            argv: &["wireguard-go", "-f", "utun"],
-            env: &scupper_darwin::SPAWN_ENV,
+            argv: &argv,
+            env: &scupper_darwin::UTUN_ENV,
         };
         let child = scupper_darwin::spawn_launch(&pin, &launch, &actions)
             .map_err(|_| SysError::Failed("native: child spawn"))?;
         let pid = child.pid();
+        // No fallible observation or blocking step may precede ownership of both
+        // the child and the helper's reservation after a successful spawn.
         self.records.children.push(child);
         let index = self.records.history.len();
         self.records.history.push(Child {
@@ -1316,7 +1337,12 @@ impl Platform for NativePlatform {
             exe: None,
             image: None,
             pgid: own.pgid,
-            utun: String::new(),
+            utun: utun.name().to_owned(),
+        });
+        self.utun = Some(HeldUtun {
+            handle: utun,
+            pid,
+            version: None,
         });
         self.finish_spawn(index, before, &pin, deadline)
     }
@@ -1344,12 +1370,57 @@ impl Platform for NativePlatform {
             Err(UNIMPLEMENTED)
         }
     }
-    fn identity(&mut self, _child: &Child, _deadline: Deadline) -> Result<Tunnel, SysError> {
+    fn identity(&mut self, child: &Child, deadline: Deadline) -> Result<Tunnel, SysError> {
         self.trace_call("identity");
-        {
-            self.trace_call("failed:identity:native: not implemented");
-            Err(UNIMPLEMENTED)
+        self.expired(deadline)?;
+        let held = self
+            .utun
+            .as_ref()
+            .filter(|u| u.pid == child.pid)
+            .ok_or(SysError::Failed("native: utun not held"))?;
+        if !self.records.history.iter().any(|c| c == child) {
+            return Err(SysError::Failed("native: child identity not recorded"));
         }
+        let before = child_process(child)?;
+        let version = child_version(child.pid)?;
+        if Some(version) != held.version || Some(version.image) != child.image {
+            return Err(SysError::Failed("native: child exec changed"));
+        }
+        let owned = self
+            .records
+            .children
+            .iter()
+            .find(|c| c.pid() == child.pid)
+            .ok_or(SysError::Failed("native: child already reaped"))?;
+        let expected_so = held.handle.so();
+        #[cfg(feature = "qualification")]
+        let expected_so = self.utun_so_override.unwrap_or(expected_so);
+        socket_identity_bounded(owned, expected_so, held.handle.unit(), deadline)?;
+        if held
+            .handle
+            .interface_name()
+            .map_err(|_| SysError::Failed("native: held utun name"))?
+            != child.utun
+            || held.handle.name() != child.utun
+        {
+            return Err(SysError::Failed("native: held utun name changed"));
+        }
+        scupper_darwin::interface_index(&child.utun)
+            .map_err(|_| SysError::Failed("native: held interface absent"))?;
+        let after = child_process(child)?;
+        if after.start != before.start || child_version(child.pid)? != version {
+            return Err(SysError::Failed("native: child identity changed"));
+        }
+        let tunnel = Tunnel {
+            name: child
+                .utun
+                .parse()
+                .map_err(|_| SysError::Failed("native: utun name"))?,
+            generation: TunnelGeneration::new(child.generation)
+                .map_err(|_| SysError::Failed("native: generation"))?,
+        };
+        self.expired(deadline)?;
+        Ok(tunnel)
     }
     fn cheap_check(
         &mut self,
@@ -1676,4 +1747,118 @@ fn map_kill(
         }
         Err(_) => Err(SysError::Failed("native: kill failed")),
     }
+}
+
+fn child_version(pid: u32) -> Result<image::Identifier, SysError> {
+    image::identifier(
+        &scupper_darwin::proc_identifier(pid)
+            .map_err(|_| SysError::Failed("native: child exec version"))?,
+    )
+}
+fn child_process(child: &Child) -> Result<ProcInfo, SysError> {
+    let record = scupper_darwin::sysctl_kern_proc_pid(child.pid)
+        .map_err(|_| SysError::Failed("native: child identity"))?
+        .ok_or(SysError::Failed("native: child gone"))?;
+    let current = decode(&record).map_err(|_| SysError::Failed("native: child identity"))?;
+    if current.start != child.start_time
+        || current.pgid != child.pgid
+        || current.ppid != std::process::id()
+        || current.state == ProcState::Zombie
+        || record.translated
+    {
+        return Err(SysError::Failed("native: child identity changed"));
+    }
+    Ok(current)
+}
+
+/// Errors caused by an incomplete descriptor snapshot may be retried, never
+/// credited as identity. Stable mismatches and empty inventories are final.
+fn socket_race(error: &SysError) -> bool {
+    matches!(
+        error,
+        SysError::Failed(
+            "native: child fd inventory"
+                | "native: child socket observation"
+                | "native: child socket changed"
+                | "native: child unix listener unreadable"
+        )
+    )
+}
+fn socket_identity(
+    owned: &scupper_darwin::Spawned,
+    expected_so: u64,
+    expected_unit: u32,
+) -> Result<(), SysError> {
+    let mut matches = 0;
+    for fd in owned
+        .socket_fds()
+        .map_err(|_| SysError::Failed("native: child fd inventory"))?
+    {
+        let socket = owned
+            .socket_so(fd)
+            .map_err(|_| SysError::Failed("native: child socket observation"))?;
+        if socket.is_utun() {
+            if socket.so == 0 || socket.so != expected_so || socket.unit != expected_unit {
+                return Err(SysError::Failed("native: utun socket identity mismatch"));
+            }
+            matches += 1;
+        }
+        let after = owned
+            .socket_so(fd)
+            .map_err(|_| SysError::Failed("native: child socket observation"))?;
+        if socket != after {
+            return Err(SysError::Failed("native: child socket changed"));
+        }
+    }
+    if matches == 0 {
+        return Err(SysError::Failed("native: child utun sockets empty"));
+    }
+    Ok(())
+}
+fn child_listener(owned: &scupper_darwin::Spawned, expected: &Path) -> Result<bool, SysError> {
+    let mut ready = false;
+    for fd in owned
+        .socket_fds()
+        .map_err(|_| SysError::Failed("native: child fd inventory"))?
+    {
+        let before = owned
+            .socket_so(fd)
+            .map_err(|_| SysError::Failed("native: child socket observation"))?;
+        ready |= owned
+            .unix_listener(fd)
+            .map_err(|_| SysError::Failed("native: child unix listener unreadable"))?
+            .is_some_and(|p| p == expected);
+        let after = owned
+            .socket_so(fd)
+            .map_err(|_| SysError::Failed("native: child socket observation"))?;
+        if before != after {
+            return Err(SysError::Failed("native: child socket changed"));
+        }
+    }
+    Ok(ready)
+}
+
+fn socket_identity_bounded(
+    owned: &scupper_darwin::Spawned,
+    expected_so: u64,
+    expected_unit: u32,
+    deadline: Deadline,
+) -> Result<(), SysError> {
+    let end = Duration::from_secs(deadline.0);
+    for attempt in 0..3 {
+        let now = scupper_darwin::monotonic_raw();
+        if now >= end {
+            return Err(SysError::TimedOut);
+        }
+        match socket_identity(owned, expected_so, expected_unit) {
+            Err(error) if socket_race(&error) && attempt < 2 => {
+                std::thread::sleep(
+                    Duration::from_millis(1)
+                        .min(end.saturating_sub(scupper_darwin::monotonic_raw())),
+                );
+            }
+            result => return result,
+        }
+    }
+    unreachable!("bounded attempts always return")
 }

@@ -123,6 +123,22 @@ pub(super) fn run(
     cap: usize,
     deadline: Deadline,
 ) -> Result<ToolResult, SysError> {
+    run_observed(records, family, path, argv, input, cap, deadline, None)
+}
+
+// The observer runs after ownership is recorded and while stdin is still open.
+// Qualification uses it for a census at the exact production spawn boundary.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_observed(
+    records: &mut Records<Spawned>,
+    family: Tool,
+    path: &Path,
+    argv: &[&str],
+    input: &[u8],
+    cap: usize,
+    deadline: Deadline,
+    observer: Option<&mut dyn FnMut(&Spawned)>,
+) -> Result<ToolResult, SysError> {
     let end = Duration::from_secs(deadline.0);
     let now = scupper_darwin::monotonic_raw();
     if now >= end {
@@ -137,6 +153,9 @@ pub(super) fn run(
     let pid = child.pid();
     // This push is the first post-spawn action: even later setup errors retain it.
     records.tools.push((family, child));
+    if let Some(observe) = observer {
+        observe(&records.tools[records.tools.len() - 1].1);
+    }
     let [
         (stdin_read, stdin_write),
         (stdout_read, stdout_write),

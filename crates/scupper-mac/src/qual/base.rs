@@ -22,6 +22,7 @@ impl Supervised {
             .write(true)
             .mode(0o600)
             .open(out.join(output))?;
+        let _spawn_guard = scupper_darwin::spawn_guard();
         let child = Command::new(program)
             .env_clear()
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")

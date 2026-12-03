@@ -255,10 +255,10 @@ jobs:
       matrix:
         runner: [macos-15, macos-26]
         # pf-x qualifies Q-X; pf-x-stale runs the independent Q-X-STALE measurement.
-        group: [smoke, base, tool, tool-mutants, store, pf, pf-x, pf-x-stale, probe, probe-hijack, contracts]
+        group: [smoke, base, tool, child, tool-mutants, child-mutants, store, pf, pf-x, pf-x-stale, probe, probe-hijack, contracts]
     runs-on: ${{ matrix.runner }}
     # Every group reserves the sum of its step ceilings (tested in test_artifacts.py).
-    timeout-minutes: ${{ matrix.group == 'contracts' && 103 || matrix.group == 'pf' && 80 || matrix.group == 'probe' && 77 || 75 }}
+    timeout-minutes: ${{ matrix.group == 'contracts' && 103 || matrix.group == 'child-mutants' && 100 || matrix.group == 'pf' && 80 || matrix.group == 'probe' && 77 || 75 }}
     continue-on-error: ${{ matrix.group == 'probe-hijack' }}
     env:
       CARGO_BUILD_JOBS: 2
@@ -341,13 +341,14 @@ jobs:
       - name: Compile harmless tool helper
         timeout-minutes: 1
         # The pf cells start their worker through the helper's gated launchd bootstrap.
-        if: matrix.group == 'tool' || matrix.group == 'tool-mutants' || matrix.group == 'pf' || matrix.group == 'pf-x' || matrix.group == 'pf-x-stale' || matrix.group == 'contracts'
+        if: matrix.group == 'tool' || matrix.group == 'child' || matrix.group == 'tool-mutants' || matrix.group == 'child-mutants' || matrix.group == 'pf' || matrix.group == 'pf-x' || matrix.group == 'pf-x-stale' || matrix.group == 'contracts'
         run: |
           cc -std=c11 -Wall -Wextra -Werror crates/scupper-darwin/probe/tool-child.c -o qual-out/tool-child
           cc -std=c11 -Wall -Wextra -Werror -arch x86_64 crates/scupper-darwin/probe/tool-child.c -o qual-out/tool-child-x86_64
-          cc -std=c11 -Wall -Wextra -Werror -DCREATE_UTUN_NO_SOCKET crates/scupper-darwin/probe/tool-child.c -o qual-out/tool-child-utun
-          cc -std=c11 -Wall -Wextra -Werror -DCREATE_UTUN_NO_SOCKET -DCREATE_UTUN_STALE_SOCKET crates/scupper-darwin/probe/tool-child.c -o qual-out/tool-child-utun-stale
-          shasum -a 256 qual-out/tool-child qual-out/tool-child-x86_64 qual-out/tool-child-utun qual-out/tool-child-utun-stale | tee qual-out/tool-sha256.txt
+          for spec in 1:independent 2:empty 3:churn 4:stale 5:wrong-path; do
+            cc -std=c11 -Wall -Wextra -Werror -DSTUB_MODE="${spec%%:*}" crates/scupper-darwin/probe/child-stub.c -o "qual-out/child-${spec#*:}"
+          done
+          shasum -a 256 qual-out/tool-child qual-out/tool-child-x86_64 qual-out/child-* | tee qual-out/tool-sha256.txt
       - name: Compile capability probes with full diagnostics
         if: matrix.group == 'probe' || matrix.group == 'probe-hijack'
         timeout-minutes: 2
@@ -368,7 +369,7 @@ jobs:
           /usr/bin/sudo /usr/bin/install -d -o root -g wheel -m 0700 /private/var/db/scupper-qual
           /usr/bin/sudo /usr/bin/install -o root -g wheel -m 0755 target/debug/scupper-mac-qual /private/var/db/scupper-qual/scupper-mac-qual
           /usr/bin/sudo /usr/bin/install -o root -g wheel -m 0755 qual-out/abi-probe /private/var/db/scupper-qual/abi-probe
-          for binary in qual-out/probe-* qual-out/wireguard-go qual-out/base-churn qual-out/base-image-a qual-out/base-image-b qual-out/tool-child qual-out/tool-child-x86_64 qual-out/tool-child-utun qual-out/tool-child-utun-stale; do
+          for binary in qual-out/probe-* qual-out/wireguard-go qual-out/base-churn qual-out/base-image-a qual-out/base-image-b qual-out/tool-child qual-out/tool-child-x86_64 qual-out/child-*; do
             if [ -f "$binary" ]; then
               shasum -a 256 "$binary" >> qual-out/built-binaries-sha256.txt
               /usr/bin/sudo /usr/bin/install -o root -g wheel -m 0755 "$binary" "/private/var/db/scupper-qual/$(basename "$binary")"
@@ -381,24 +382,29 @@ jobs:
       - name: Kill native tool spawn mutants and confirm restored baseline
         if: matrix.group == 'tool-mutants'
         timeout-minutes: 18
-        run: python3 crates/scupper-mac/tests/r4_native_mutations.py
+        run: python3 crates/scupper-mac/tests/r4_native_mutations.py --group tool
+      - name: Kill native child mutants and confirm restored baseline
+        if: matrix.group == 'child-mutants'
+        timeout-minutes: 40
+        run: python3 crates/scupper-mac/tests/r4_native_mutations.py --group child
       - name: Preflight
-        if: matrix.group != 'tool-mutants'
+        if: matrix.group != 'tool-mutants' && matrix.group != 'child-mutants'
         timeout-minutes: 3
         run: /usr/bin/sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,ImageOS,ImageVersion,RUNNER_NAME,GITHUB_RUN_ID,GITHUB_SHA /private/var/db/scupper-qual/scupper-mac-qual preflight --out /private/var/db/scupper-qual/evidence --disposable-runner
       - name: Arm independent launchd restore
-        if: matrix.group != 'tool-mutants'
+        if: matrix.group != 'tool-mutants' && matrix.group != 'child-mutants'
         timeout-minutes: 1
         run: |
           after=1080
+          if [ "${{ matrix.group }}" = child ]; then after=1800; fi
           if [ "${{ matrix.group }}" = probe ]; then after=1320; fi
           if [ "${{ matrix.group }}" = pf ]; then after=1800; fi
           if [ "${{ matrix.group }}" = contracts ]; then after=3360; fi
           # Independent recovery covers the harness and its restore captures.
           /usr/bin/sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT /private/var/db/scupper-qual/scupper-mac-qual arm --group ${{ matrix.group }} --after "$after" --out /private/var/db/scupper-qual/evidence --disposable-runner
       - name: Run qualification cell
-        if: matrix.group != 'tool-mutants'
-        timeout-minutes: ${{ matrix.group == 'contracts' && 34 || matrix.group == 'probe' && 20 || matrix.group == 'tool' && 10 || matrix.group == 'store' && 10 || matrix.group == 'pf' && 24 || (matrix.group == 'pf-x' || matrix.group == 'pf-x-stale') && 5 || 18 }}
+        if: matrix.group != 'tool-mutants' && matrix.group != 'child-mutants'
+        timeout-minutes: ${{ matrix.group == 'contracts' && 34 || matrix.group == 'probe' && 20 || matrix.group == 'child' && 14 || matrix.group == 'tool' && 10 || matrix.group == 'store' && 10 || matrix.group == 'pf' && 24 || (matrix.group == 'pf-x' || matrix.group == 'pf-x-stale') && 5 || 18 }}
         run: /usr/bin/sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,ImageOS,ImageVersion,RUNNER_NAME,GITHUB_RUN_ID,GITHUB_SHA /private/var/db/scupper-qual/scupper-mac-qual run --group ${{ matrix.group }} --out /private/var/db/scupper-qual/evidence --disposable-runner
       # Contracts: 41 setup + 34 run + 22 restore + 1 export + 4 checks
       # = 102 minutes within the 103-minute job limit.
@@ -429,7 +435,7 @@ jobs:
           fi
           # Restore may have timed out before stopping campaign workers. Stop
           # every fixed qualification label too; never export beside a writer.
-          for mode in tools pf pf-x pf-x-stale bootout kill9 group process real rosetta exit contracts; do
+          for mode in tools child pf pf-x pf-x-stale bootout kill9 group process real rosetta exit contracts; do
             service="system/net.scupper.qual.r4-$mode"
             /usr/bin/sudo /bin/launchctl bootout "$service" > "qual-out/worker-$mode-bootout.log" 2>&1 || true
             if /usr/bin/sudo /bin/launchctl print "$service" > "qual-out/worker-$mode-after-bootout.log" 2>&1; then
