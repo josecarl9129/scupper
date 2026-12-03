@@ -88,6 +88,8 @@ pub enum Call {
     CheckTools,
     /// Integrity verification of pfctl alone.
     CheckPfctl,
+    /// Close the held utun handle.
+    ReleaseUtun,
     /// Child creation.
     Spawn,
     /// Configuration write.
@@ -474,6 +476,8 @@ pub struct FakePlatform {
     pub default_route_present: bool,
     /// Live typed configuration (including the static host route).
     pub settings: BTreeMap<ConfigKey, Setting>,
+    /// Adapter-held utun name; independent of child liveness and reaping.
+    pub held_utun: Option<String>,
     /// Supervised child identities.
     pub children: BTreeMap<u32, Child>,
     /// Managed removable files; the lifetime lock/control socket are separate.
@@ -487,6 +491,9 @@ pub struct FakePlatform {
     pub violations: Vec<&'static str>,
     spawned_records: Vec<Child>,
     spawned_ever: BTreeSet<(u32, (u64, u32))>,
+    // Kernel fd ownership survives helper death while a child remains alive.
+    utun_children: BTreeMap<(u32, (u64, u32)), String>,
+    next_utun_unit: u32,
     reapable: BTreeSet<u32>,
     deferred: BTreeMap<u32, (Effect, Option<u64>)>,
     defer_next: Option<LateWhen>,
@@ -782,12 +789,15 @@ impl FakePlatform {
             interface_states: BTreeMap::new(),
             default_route_present: true,
             settings: BTreeMap::new(),
+            held_utun: None,
             children: BTreeMap::new(),
             artifacts: BTreeSet::new(),
             abandon_process_group: false,
             launchd_kill_applies_pending: true,
             spawned_records: Vec::new(),
             spawned_ever: BTreeSet::new(),
+            utun_children: BTreeMap::new(),
+            next_utun_unit: 6,
             violations: Vec::new(),
             reapable: BTreeSet::new(),
             deferred: BTreeMap::new(),
@@ -1437,6 +1447,25 @@ impl FakePlatform {
                 .clone_from(&self.copies);
         }
     }
+    fn allocated_utuns(&self) -> BTreeSet<String> {
+        self.held_utun
+            .iter()
+            .cloned()
+            .chain(
+                self.utun_children
+                    .iter()
+                    .filter_map(|((pid, start), name)| {
+                        self.procs
+                            .get(pid)
+                            .filter(|proc| {
+                                super::start_key(proc.start) == *start
+                                    && proc.state != ProcState::Zombie
+                            })
+                            .map(|_| name.clone())
+                    }),
+            )
+            .collect()
+    }
     /// Helper death ends its in-process state, retaining kernel state/page cache.
     /// launchd kills killable members of the helper group unless abandoned.
     /// The foreground wireguard-go shares that group and is killed too.
@@ -1477,6 +1506,7 @@ impl FakePlatform {
         }
         self.unreaped.clear();
         self.reapable.clear();
+        self.held_utun = None; // Helper death closes its own fd.
         self.spawned_records.clear();
         self.children.clear();
         self.outstanding = None;
@@ -2608,6 +2638,26 @@ impl Platform for FakePlatform {
         }
         &self.spawned_records
     }
+    fn release_utun(&mut self, deadline: Deadline) -> Result<(), SysError> {
+        if let Some(trace) = &self.method_trace {
+            trace.borrow_mut().push("release_utun");
+        }
+        self.checked(Call::ReleaseUtun, deadline)?;
+        if self.held_utun.is_none() {
+            return Ok(());
+        }
+        if self.spawned_records.iter().any(|child| {
+            self.procs
+                .get(&child.pid)
+                .is_some_and(|proc| proc.start == child.start_time)
+        }) {
+            return Err(SysError::Failed("utun child not confirmed gone"));
+        }
+        self.held_utun = None;
+        #[cfg(test)]
+        self.capture_completed(Call::ReleaseUtun);
+        Ok(())
+    }
     fn spawn(
         &mut self,
         generation: TunnelGeneration,
@@ -2616,6 +2666,18 @@ impl Platform for FakePlatform {
     ) -> Result<Child, SysError> {
         if let Some(trace) = &self.method_trace {
             trace.borrow_mut().push("spawn");
+        }
+        if self.procs.values().any(|proc| {
+            self.spawned_ever
+                .contains(&(proc.pid, super::start_key(proc.start)))
+                && proc.state != ProcState::Zombie
+        }) {
+            self.violations.push("spawn before confirmed sweep");
+        }
+        if self.held_utun.is_some() {
+            self.violations.push("spawn while utun held");
+            self.calls.push(Call::Spawn);
+            return Err(SysError::Failed("utun handle already held"));
         }
         self.child_path_trace
             .push(("spawn", self.child_path.clone()));
@@ -2649,13 +2711,15 @@ impl Platform for FakePlatform {
         if fault.is_some() && !matches!(fault, Some(Fault::SpawnHang { child: true })) {
             return Err(SysError::Failed("spawn failed"));
         }
-        if self.procs.values().any(|proc| {
-            self.spawned_ever
-                .contains(&(proc.pid, super::start_key(proc.start)))
-                && proc.state != ProcState::Zombie
-        }) {
-            self.violations.push("spawn before confirmed sweep");
+        // Advance the unit on every created handle so a respawn exposes stale
+        // interface identities. A name remains allocated while either fd lives.
+        let allocated = self.allocated_utuns();
+        while allocated.contains(&format!("utun{}", self.next_utun_unit)) {
+            self.next_utun_unit += 1;
         }
+        let utun = format!("utun{}", self.next_utun_unit);
+        self.next_utun_unit += 1;
+        self.held_utun = Some(utun.clone());
         let pid = self.allocate_pid();
         let start = self.process_start();
         let image = self.spawn_image.take().or_else(|| {
@@ -2673,7 +2737,7 @@ impl Platform for FakePlatform {
             exe: self.executables.get(self.child_path.as_path()).copied(),
             image,
             pgid: self.helper.pgid,
-            utun: "utun6".into(),
+            utun,
         };
         self.procs.insert(
             pid,
@@ -2689,6 +2753,8 @@ impl Platform for FakePlatform {
                 image,
             },
         );
+        self.utun_children
+            .insert((pid, super::start_key(start)), child.utun.clone());
         self.children.insert(pid, child.clone());
         self.spawned_records.push(child.clone());
         self.spawned_ever.insert((pid, super::start_key(start)));
@@ -2752,7 +2818,7 @@ impl Platform for FakePlatform {
             trace.borrow_mut().push("identity");
         }
         self.checked(Call::Identity, deadline)?;
-        if !self.child_alive(child) {
+        if !self.child_alive(child) || self.held_utun.as_deref() != Some(child.utun.as_str()) {
             return Err(SysError::Failed("stale child identity"));
         }
         Ok(Tunnel {
@@ -2805,13 +2871,11 @@ impl Platform for FakePlatform {
                 },
             )]),
         };
-        let mut interfaces =
-            parse::ifconfig_list(if self.children.values().any(|c| self.child_alive(c)) {
-                "lo0 en0 utun6\n"
-            } else {
-                "lo0 en0\n"
-            })
+        let mut interfaces = parse::ifconfig_list("lo0 en0\n")
             .map_err(|_| SysError::Failed("interfaces fixture"))?;
+        for name in self.allocated_utuns() {
+            interfaces.insert(name.parse().map_err(|_| SysError::Failed("utun fixture"))?);
+        }
         interfaces.extend(self.additional_interfaces.iter().cloned());
         Ok(Observations {
             started_at: verify::required_reads(&tree)
@@ -2865,6 +2929,7 @@ impl Platform for FakePlatform {
                 .as_ref()
                 .filter(|c| {
                     self.child_alive(c)
+                        && self.held_utun.as_deref() == Some(c.utun.as_str())
                         && c.generation == collection.inputs.tunnel().generation.value()
                         && c.utun == collection.inputs.tunnel().name.to_string()
                 })

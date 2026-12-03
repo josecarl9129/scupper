@@ -26,6 +26,75 @@ pub enum Readback {
     /// No reviewed baseline for this build; native run is inconclusive.
     Unsupported,
 }
+/// Availability of a platform contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Capability {
+    /// Implemented and checked by the suite.
+    Available,
+    /// Explicitly reported as skipped.
+    Unavailable,
+}
+
+/// Native handoff support, shared by the suite and qualification reporting.
+pub const NATIVE_UTUN_HANDOFF: Capability = Capability::Unavailable;
+
+impl Capability {
+    /// Qualification detail for this contract's actual capability.
+    #[must_use]
+    pub const fn utun_detail(self) -> &'static str {
+        match self {
+            Self::Available => "utun handoff completed",
+            Self::Unavailable => "partial: utun handoff skipped: unavailable (no held handle)",
+        }
+    }
+}
+
+/// Count contracts that could not run, independently of successful checks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContractCounts {
+    /// Number of explicitly skipped contracts.
+    pub skipped: usize,
+}
+
+fn counted_utun_contract(
+    capability: Capability,
+    run: impl FnOnce() -> Result<(), SysError>,
+) -> Result<ContractCounts, SysError> {
+    if capability == Capability::Unavailable {
+        eprintln!("SKIPPED: {}", capability.utun_detail());
+        return Ok(ContractCounts { skipped: 1 });
+    }
+    run()?;
+    Ok(ContractCounts::default())
+}
+
+#[test]
+fn native_utun_handoff_skipped_one_contract() {
+    let counts = counted_utun_contract(NATIVE_UTUN_HANDOFF, || {
+        panic!("unavailable contract must not execute")
+    })
+    .unwrap();
+    assert_eq!(counts.skipped, 1);
+    assert!(NATIVE_UTUN_HANDOFF.utun_detail().contains("partial:"));
+    assert!(NATIVE_UTUN_HANDOFF.utun_detail().contains("skipped"));
+}
+
+#[test]
+fn available_utun_handoff_is_counted_and_reported_as_completed() {
+    let mut ran = false;
+    let counts = counted_utun_contract(Capability::Available, || {
+        ran = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(ran);
+    assert_eq!(counts.skipped, 0);
+    assert_eq!(
+        Capability::Available.utun_detail(),
+        "utun handoff completed"
+    );
+}
+
 /// Availability of selective interface state removal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelectiveInterfaceStates {
@@ -59,6 +128,8 @@ pub const LEFT_METHODS: &[&str] = &[
 pub trait ContractHarness<P: Platform> {
     /// Platform using empty scratch copy paths, never production copies.
     fn platform(&mut self) -> &mut P;
+    /// Whether the adapter implements the held utun handoff.
+    fn utun_handoff(&self) -> Capability;
     /// Enumeration capability; unavailability is asserted for every entry.
     fn enumerated_exe_identity(&self) -> ExeIdentity;
     /// Compare against an independent reviewed baseline.
@@ -105,9 +176,12 @@ fn limit(p: &mut impl Platform) -> Deadline {
 ///
 /// # Panics
 /// Asserts each platform contract. Tests must isolate copies and pf accounting.
-pub fn run_contracts<P: Platform, H: ContractHarness<P>>(h: &mut H) -> Result<(), SysError> {
-    run_core_contracts(h)?;
-    run_anchor_contracts(h)
+pub fn run_contracts<P: Platform, H: ContractHarness<P>>(
+    h: &mut H,
+) -> Result<ContractCounts, SysError> {
+    let counts = run_core_contracts(h)?;
+    run_anchor_contracts(h)?;
+    Ok(counts)
 }
 
 /// Run storage, reference and process contracts independently of anchor review.
@@ -117,7 +191,9 @@ pub fn run_contracts<P: Platform, H: ContractHarness<P>>(h: &mut H) -> Result<()
 ///
 /// # Panics
 /// Asserts each core platform contract.
-pub fn run_core_contracts<P: Platform, H: ContractHarness<P>>(h: &mut H) -> Result<(), SysError> {
+pub fn run_core_contracts<P: Platform, H: ContractHarness<P>>(
+    h: &mut H,
+) -> Result<ContractCounts, SysError> {
     let p = h.platform();
     assert_eq!(p.incarnation().boot, p.boot_id());
     for copy in [Copy::A, Copy::B] {
@@ -182,7 +258,58 @@ pub fn run_core_contracts<P: Platform, H: ContractHarness<P>>(h: &mut H) -> Resu
             matches!(p.references(d), Enumeration::Complete(ref refs) if refs.len() == before.len() && before.iter().all(|foreign| refs.contains(foreign)))
         );
     }
-    run_process_contracts(h)
+    let counts = counted_utun_contract(h.utun_handoff(), || run_utun_contracts(h))?;
+    run_process_contracts(h)?;
+    Ok(counts)
+}
+
+fn run_utun_contracts<P: Platform, H: ContractHarness<P>>(h: &mut H) -> Result<(), SysError> {
+    let mode = h.enumerated_exe_identity();
+    let child = h.scratch_child()?;
+    let p = h.platform();
+    let d = limit(p);
+    assert!(p.identity(&child, d).is_ok());
+    let d = limit(p);
+    assert!(p.release_utun(d).is_err());
+    // A failed release retains the original identity and refuses a second spawn.
+    let d = limit(p);
+    assert!(p.identity(&child, d).is_ok());
+    assert!(h.scratch_child().is_err());
+    let p = h.platform();
+    let d = limit(p);
+    p.kill_process(child.pid, child.start_time, d)?;
+    let overall = limit(p);
+    loop {
+        p.reap_children(overall)?;
+        if killed_child_absent(p, mode, child.pid, child.start_time, overall) {
+            break;
+        }
+        p.pause(std::time::Duration::from_millis(50), overall);
+    }
+    let d = limit(p);
+    assert!(p.identity(&child, d).is_err());
+    // Reaping does not release the name reservation.
+    assert!(h.scratch_child().is_err());
+    let p = h.platform();
+    let d = limit(p);
+    p.release_utun(d)?;
+    let d = limit(p);
+    p.release_utun(d)?;
+    let replacement = h.scratch_child()?;
+    assert_ne!(replacement.utun, "");
+    let p = h.platform();
+    let d = limit(p);
+    p.kill_process(replacement.pid, replacement.start_time, d)?;
+    let overall = limit(p);
+    loop {
+        p.reap_children(overall)?;
+        if killed_child_absent(p, mode, replacement.pid, replacement.start_time, overall) {
+            break;
+        }
+        p.pause(std::time::Duration::from_millis(50), overall);
+    }
+    let d = limit(p);
+    p.release_utun(d)
 }
 
 // Three sweeps share the caller's original deadline; only a named foreign PID
@@ -338,6 +465,8 @@ fn run_process_contracts<P: Platform, H: ContractHarness<P>>(h: &mut H) -> Resul
     let d = limit(p);
     assert_eq!(p.reap(d), Fence::Closed);
     assert!(p.spawned_children().contains(&child));
+    let d = limit(p);
+    p.release_utun(d)?;
     Ok(())
 }
 
@@ -595,6 +724,9 @@ mod fake_contracts {
     }
 
     impl ContractHarness<FakePlatform> for FakePlatform {
+        fn utun_handoff(&self) -> Capability {
+            Capability::Available
+        }
         fn enumerated_exe_identity(&self) -> ExeIdentity {
             ExeIdentity::Required
         }
@@ -756,10 +888,132 @@ mod fake_contracts {
     }
 
     #[test]
+    fn utun_identity_requires_the_held_handle_and_release_fault_preserves_it()
+    -> Result<(), SysError> {
+        let mut p = fake()?;
+        let child = p.scratch_child()?;
+        let held = p.held_utun.take();
+        let d = limit(&mut p);
+        assert!(p.identity(&child, d).is_err());
+        p.held_utun = held.clone();
+        let d = limit(&mut p);
+        p.kill_process(child.pid, child.start_time, d)?;
+        let d = limit(&mut p);
+        // A zombie is not confirmed reaped, so release still refuses.
+        assert!(p.release_utun(d).is_err());
+        assert_eq!(p.held_utun, held);
+        assert_eq!(sweep(&mut p, Path::new(CHILD_PATH)), Sweep::Swept);
+        assert_eq!(p.held_utun, held);
+        p.inject(Call::ReleaseUtun, 1, Fault::ReadFail);
+        let d = limit(&mut p);
+        assert!(p.release_utun(d).is_err());
+        assert_eq!(p.held_utun, held);
+        let d = limit(&mut p);
+        p.release_utun(d)?;
+        assert_eq!(p.held_utun, None);
+        let d = limit(&mut p);
+        p.release_utun(d)?;
+        Ok(())
+    }
+
+    fn utun_inventory(p: &mut FakePlatform) -> BTreeSet<String> {
+        let collection = Collection {
+            context: verify::Context::default(),
+            inputs: p.install.config.inputs.clone(),
+            states: verify::StateEvidence::Unproven,
+            child: None,
+        };
+        let d = limit(p);
+        p.collect(&collection, d)
+            .unwrap()
+            .interfaces
+            .unwrap()
+            .into_iter()
+            .map(|name| name.to_string())
+            .filter(|name| name.starts_with("utun"))
+            .collect()
+    }
+
+    #[test]
+    fn utun_names_follow_both_fd_holders_and_respawns_get_new_units() -> Result<(), SysError> {
+        for abandon in [false, true] {
+            let mut p = fake()?;
+            let child = p.scratch_child()?;
+            assert_eq!(utun_inventory(&mut p), BTreeSet::from([child.utun.clone()]));
+            p.abandon_process_group = abandon;
+            p.crash();
+            assert!(p.held_utun.is_none());
+            assert_eq!(utun_inventory(&mut p).contains(&child.utun), abandon);
+            if abandon {
+                let d = limit(&mut p);
+                p.kill_process(child.pid, child.start_time, d)?;
+                p.tick();
+                assert!(utun_inventory(&mut p).is_empty());
+            }
+            p.restart();
+            let replacement = p.scratch_child()?;
+            assert_ne!(replacement.utun, child.utun);
+            assert_eq!(
+                utun_inventory(&mut p),
+                BTreeSet::from([replacement.utun.clone()])
+            );
+            let d = limit(&mut p);
+            p.kill_process(replacement.pid, replacement.start_time, d)?;
+            assert_eq!(sweep(&mut p, Path::new(CHILD_PATH)), Sweep::Swept);
+            assert_eq!(
+                utun_inventory(&mut p),
+                BTreeSet::from([replacement.utun.clone()])
+            );
+            let d = limit(&mut p);
+            p.release_utun(d)?;
+            assert!(utun_inventory(&mut p).is_empty());
+            let third = p.scratch_child()?;
+            assert_ne!(third.utun, replacement.utun);
+            assert_ne!(third.utun, child.utun);
+            assert_eq!(p.violations, [] as [&str; 0]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn orphan_utun_remains_allocated_beside_the_next_helpers_handle() -> Result<(), SysError> {
+        let mut p = fake()?;
+        let orphan = p.scratch_child()?;
+        p.abandon_process_group = true;
+        p.restart();
+        assert!(p.held_utun.is_none());
+        assert_eq!(
+            utun_inventory(&mut p),
+            BTreeSet::from([orphan.utun.clone()])
+        );
+        // An incorrect caller still cannot obtain the orphan's allocated name.
+        let next = p.scratch_child()?;
+        assert_eq!(p.violations, ["spawn before confirmed sweep"]);
+        assert_ne!(next.utun, orphan.utun);
+        assert_eq!(
+            utun_inventory(&mut p),
+            BTreeSet::from([orphan.utun.clone(), next.utun.clone()])
+        );
+        let d = limit(&mut p);
+        p.kill_process(orphan.pid, orphan.start_time, d)?;
+        p.tick();
+        assert_eq!(utun_inventory(&mut p), BTreeSet::from([next.utun.clone()]));
+        p.crash();
+        assert!(p.held_utun.is_none());
+        assert_eq!(utun_inventory(&mut p), BTreeSet::from([next.utun.clone()]));
+        let d = limit(&mut p);
+        p.kill_process(next.pid, next.start_time, d)?;
+        p.tick();
+        assert!(utun_inventory(&mut p).is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn shared_adapter_contracts() -> Result<(), SysError> {
         let mut p = fake()?;
         p.mutate(Mutation::ForeignEnable);
-        run_contracts(&mut p)
+        assert_eq!(run_contracts(&mut p)?.skipped, 0);
+        Ok(())
     }
 
     #[test]
@@ -1929,7 +2183,19 @@ mod fake_contracts {
     }
 
     #[test]
-    fn spawn_timeout_can_leave_child_and_double_spawn_records_violation() -> Result<(), SysError> {
+    fn spawn_failure_without_a_possible_child_leaves_no_utun() -> Result<(), SysError> {
+        let mut p = fake()?;
+        p.inject(Call::Spawn, 1, Fault::ReadFail);
+        assert!(p.scratch_child().is_err());
+        assert!(p.held_utun.is_none());
+        assert_eq!(p.spawned_children(), []);
+        assert!(utun_inventory(&mut p).is_empty());
+        assert_eq!(p.violations, [] as [&str; 0]);
+        Ok(())
+    }
+
+    #[test]
+    fn spawn_timeout_can_leave_child_and_double_spawn_is_refused() -> Result<(), SysError> {
         for child in [false, true] {
             let mut p = fake()?;
             p.inject(Call::Spawn, 1, Fault::SpawnHang { child });
@@ -1948,6 +2214,8 @@ mod fake_contracts {
                 Err(SysError::TimedOut)
             );
             assert_eq!(p.children.len(), usize::from(child));
+            assert_eq!(p.held_utun.is_some(), child);
+            assert_eq!(utun_inventory(&mut p).is_empty(), !child);
             assert_eq!(p.fence(), Fence::Closed);
             assert_eq!(sweep(&mut p, Path::new(CHILD_PATH)), Sweep::Swept);
             assert!(p.children.is_empty());
@@ -1955,10 +2223,16 @@ mod fake_contracts {
         }
         let mut p = fake()?;
         p.scratch_process()?;
-        p.scratch_process()?;
-        assert_eq!(p.children.len(), 2);
-        assert_eq!(p.violations, vec!["spawn before confirmed sweep"]);
+        assert!(p.scratch_process().is_err());
+        assert_eq!(p.children.len(), 1);
+        assert_eq!(
+            p.violations,
+            ["spawn before confirmed sweep", "spawn while utun held"]
+        );
         assert_eq!(sweep(&mut p, Path::new(CHILD_PATH)), Sweep::Swept);
+        p.violations.clear();
+        assert!(p.scratch_child().is_err());
+        assert_eq!(p.violations, ["spawn while utun held"]);
         Ok(())
     }
 
@@ -2345,6 +2619,8 @@ mod fake_contracts {
         assert_eq!(p.signals, []);
         assert!(!p.procs.contains_key(&child.pid));
 
+        let d = limit(&mut p);
+        p.release_utun(d)?;
         // The race can also create a zombie after sweep's first reap attempt.
         let child = p.scratch_process()?;
         p.inject(Call::Processes, 1, Fault::ExitRace(child.pid));

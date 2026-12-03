@@ -1608,7 +1608,9 @@ fn cleanup_attempts_every_owned_step_after_failures_and_remains_resumable() {
             Step::RemoveAnchor
         ]
     );
-    assert_eq!(m.durable().pending_cleanup, attempted);
+    let mut pending = attempted.clone();
+    pending.push(Step::ReleaseUtun);
+    assert_eq!(m.durable().pending_cleanup, pending);
     assert_eq!(m.durable().cleanup_errors.len(), attempted.len());
     assert!(m.durable().pf_reference.is_some());
     assert!(m.durable().leaving && !m.connectivity_restored());
@@ -2907,7 +2909,7 @@ fn recovered_reference_reconciliation_clears_its_error_after_joined() {
     if m.pending() == Some(Step::PersistIntent) {
         m = property_transition(&m, Event::Completed(Step::PersistIntent), now);
     }
-    for _ in 0..24 {
+    for _ in 0..25 {
         if m.pending().is_none() {
             break;
         }
@@ -4864,6 +4866,10 @@ fn leave_persists_and_removes_the_anchor_before_reconciling_ownership_debt() {
     m = m
         .transition(Event::Completed(Step::RemoveAnchor), &Clock(now))
         .unwrap();
+    assert_eq!(m.pending(), Some(Step::ReleaseUtun));
+    m = m
+        .transition(Event::Completed(Step::ReleaseUtun), &Clock(now))
+        .unwrap();
     assert_eq!(m.pending(), Some(Step::ClearIntent));
     m = m
         .transition(Event::Completed(Step::ClearIntent), &Clock(now))
@@ -5069,6 +5075,7 @@ fn leave_preserves_every_reference_field_and_finishes_before_idle_accounting() {
             Step::CleanupDns,
             Step::CleanupArtifacts,
             Step::RemoveAnchor,
+            Step::ReleaseUtun,
         ],
         ..Durable::default()
     });
@@ -5079,6 +5086,7 @@ fn leave_preserves_every_reference_field_and_finishes_before_idle_accounting() {
         Step::CleanupDns,
         Step::CleanupArtifacts,
         Step::RemoveAnchor,
+        Step::ReleaseUtun,
         Step::ClearIntent,
     ] {
         assert_eq!(m.pending(), Some(step));
@@ -5449,7 +5457,7 @@ proptest! {
             join_intended: !leaving, leaving,
             pf_reference: tokens.first().copied(), older_references: tokens.iter().skip(1).copied().collect(),
             uncertain_acquires: (1..=u64::try_from(uncertain).unwrap()).collect(), reference_sequence: 2,
-            pending_cleanup: if leaving { vec![Step::StopChild, Step::CleanupRoutes, Step::CleanupDns, Step::CleanupArtifacts, Step::RemoveAnchor] } else { vec![] },
+            pending_cleanup: if leaving { vec![Step::StopChild, Step::CleanupRoutes, Step::CleanupDns, Step::CleanupArtifacts, Step::RemoveAnchor, Step::ReleaseUtun] } else { vec![] },
             ..Durable::default()
         });
         if !leaving {
@@ -5460,9 +5468,9 @@ proptest! {
             m = m.transition(Event::Completed(Step::PersistLeaving), &Clock(100)).unwrap();
         }
         let entries = (m.durable().pf_reference, m.durable().older_references.clone(), m.durable().uncertain_acquires.clone(), m.durable().reference_intent);
-        for _ in 0..6 {
+        for _ in 0..7 {
             let step = m.pending().unwrap();
-            prop_assert!(matches!(step, Step::StopChild | Step::CleanupRoutes | Step::CleanupDns | Step::CleanupArtifacts | Step::RemoveAnchor | Step::ClearIntent));
+            prop_assert!(matches!(step, Step::StopChild | Step::CleanupRoutes | Step::CleanupDns | Step::CleanupArtifacts | Step::RemoveAnchor | Step::ReleaseUtun | Step::ClearIntent));
             m = m.transition(Event::Completed(step), &Clock(100)).unwrap();
             if m.connectivity_restored() { break; }
         }
@@ -5966,7 +5974,8 @@ fn fresh_leave_cleanup_never_plans_reference_release() {
             Step::CleanupRoutes,
             Step::CleanupDns,
             Step::CleanupArtifacts,
-            Step::RemoveAnchor
+            Step::RemoveAnchor,
+            Step::ReleaseUtun
         ]
     );
     assert!(
@@ -6028,6 +6037,7 @@ fn settlement_during_leave_never_restarts_a_join_after_clear_intent() {
         Step::CleanupDns,
         Step::CleanupArtifacts,
         Step::RemoveAnchor,
+        Step::ReleaseUtun,
         Step::ClearIntent,
     ] {
         assert_eq!(m.pending(), Some(step));
@@ -6645,6 +6655,7 @@ fn hold_restart_plans_accounting_prefix_and_cleanup_without_a_rejoin_suffix() {
         }
         expected.extend([
             Step::StopChild,
+            Step::ReleaseUtun,
             Step::CleanupRoutes,
             Step::CleanupDns,
             Step::CleanupArtifacts,
@@ -6823,6 +6834,7 @@ fn leave_under_hold_finishes_without_accounting_and_clear_intent_clears_both_fla
             Step::CleanupDns,
             Step::CleanupArtifacts,
             Step::RemoveAnchor,
+            Step::ReleaseUtun,
             Step::ClearIntent,
         ] {
             assert_eq!(m.pending(), Some(step));
@@ -6970,7 +6982,7 @@ fn held_expiry_during_background_reconciliation_queues_flush_after_its_boundary(
             &Clock(100),
         )
         .unwrap();
-    for _ in 0..8 {
+    for _ in 0..9 {
         if matches!(m.pending(), Some(Step::Backoff { .. })) {
             break;
         }
@@ -7179,6 +7191,7 @@ fn recovery_hold_table_refresh_maintenance_losses_gaps_child_join_and_leave() {
             Step::CleanupDns,
             Step::CleanupArtifacts,
             Step::RemoveAnchor,
+            Step::ReleaseUtun,
             Step::ClearIntent,
         ] {
             assert_eq!(m.pending(), Some(step));
@@ -8093,4 +8106,209 @@ fn lockdown_proof_cannot_satisfy_joined_or_a_new_observation_context() {
         Verdict::Protected(_)
     ));
     assert!(!changed.blocking_verified_at(&Clock(100)));
+}
+
+proptest! {
+    #[test]
+    fn utun_release_obeys_cleanup_dependencies_across_faults_and_restarts(
+        actions in prop::collection::vec(0u8..12, 1..160),
+        hold in any::<bool>(),
+    ) {
+        let mut m = joined();
+        if hold {
+            let mut d = m.durable().clone();
+            d.hold = true;
+            m = Machine::restart(d);
+        } else {
+            m = m.transition(Event::Repair(Action::RecreateChild), &Clock(102)).unwrap();
+        }
+        let mut now = 102;
+        let mut removed = false;
+        let mut verified = false;
+        let mut stopped = false;
+        for action in actions.into_iter().chain(std::iter::repeat_n(11, 100)) {
+            now = executor_time(&m, now + 1);
+            if action == 0 {
+                let durable = m.durable().clone();
+                removed = durable.leaving && !durable.pending_cleanup.contains(&Step::RemoveAnchor);
+                m = Machine::restart(durable);
+                verified = false;
+                stopped = false;
+                continue;
+            }
+            prop_assert!(m.pending() != Some(Step::ReleaseUtun)
+                || m.installed_form() != Some(Form::Joined));
+            let step = m.pending();
+            let event = match action {
+                1 => Event::Leave,
+                2 => Event::Repair(Action::RecreateChild),
+                3 => Event::ChildDied,
+                4 if step.is_some() => Event::Failed(Reason::Observation("injected cleanup failure")),
+                _ if step.is_some() => checked_completion_at(&m, now),
+                _ if m.durable().leaving => Event::Leave,
+                _ if m.durable().join_intended => Event::Repair(Action::RecreateChild),
+                _ => Event::Join,
+            };
+            let completed = matches!(event, Event::Completed(_));
+            if completed && step == Some(Step::ReleaseUtun) {
+                if m.durable().leaving {
+                    prop_assert!(removed);
+                    prop_assert!(!m.durable().pending_cleanup.contains(&Step::RemoveAnchor));
+                } else {
+                    prop_assert!(verified && stopped);
+                    prop_assert_eq!(m.installed_form(), Some(Form::PreTunnel));
+                }
+            }
+            if let Ok(next) = m.transition(event, &Clock(now)) {
+                if step == Some(Step::VerifyPreTunnel) && next.blocking_verified_at(&Clock(now)) {
+                    verified = true;
+                }
+                if step == Some(Step::PersistLeaving) && completed { removed = false; }
+                if step == Some(Step::RemoveAnchor) && completed { removed = true; }
+                if step == Some(Step::StopChild) && completed { stopped = true; }
+                // A rebuilt plan starts a new operation. Reset after applying
+                // completions: that boundary may itself have started Recover.
+                if next.plan().contains(&Step::LoadPreTunnel) {
+                    verified = false;
+                    stopped = false;
+                }
+                m = next;
+            }
+        }
+    }
+}
+
+#[test]
+fn held_release_retry_after_another_recover_requires_a_new_stop() {
+    let mut now = 102;
+    let mut m = Machine::restart(Durable {
+        hold: true,
+        join_intended: true,
+        ..Durable::default()
+    });
+    m = drive_to(m, Some(Step::ReleaseUtun), &mut now);
+    m = m
+        .transition(
+            Event::Failed(Reason::Observation("injected cleanup failure")),
+            &Clock(now),
+        )
+        .unwrap();
+    for step in [
+        Step::CleanupRoutes,
+        Step::CleanupDns,
+        Step::CleanupArtifacts,
+    ] {
+        assert_eq!(m.pending(), Some(step));
+        m = m.transition(Event::Completed(step), &Clock(now)).unwrap();
+    }
+    assert!(matches!(m.pending(), Some(Step::Backoff { .. })));
+    m = m
+        .transition(Event::Repair(Action::RecreateChild), &Clock(now))
+        .unwrap();
+    let verify = m
+        .plan()
+        .iter()
+        .position(|step| *step == Step::VerifyPreTunnel)
+        .unwrap();
+    let stop = m
+        .plan()
+        .iter()
+        .position(|step| *step == Step::StopChild)
+        .unwrap();
+    let release = m
+        .plan()
+        .iter()
+        .position(|step| *step == Step::ReleaseUtun)
+        .unwrap();
+    assert!(verify < stop && stop + 1 == release);
+    m = drive_to(m, Some(Step::ReleaseUtun), &mut now);
+    assert!(
+        m.transition(Event::Completed(Step::ReleaseUtun), &Clock(now))
+            .is_ok()
+    );
+}
+
+#[test]
+fn held_recover_does_not_reuse_stop_evidence_after_release_failure() {
+    let mut now = 102;
+    let mut m = Machine::restart(Durable {
+        hold: true,
+        join_intended: true,
+        ..Durable::default()
+    });
+    m = drive_to(m, Some(Step::ReleaseUtun), &mut now);
+    m = m
+        .transition(
+            Event::Failed(Reason::Observation("injected cleanup failure")),
+            &Clock(now),
+        )
+        .unwrap();
+    for step in [
+        Step::CleanupRoutes,
+        Step::CleanupDns,
+        Step::CleanupArtifacts,
+    ] {
+        assert_eq!(m.pending(), Some(step));
+        m = m.transition(Event::Completed(step), &Clock(now)).unwrap();
+    }
+    assert!(matches!(m.pending(), Some(Step::Backoff { .. })));
+    m = m
+        .transition(Event::Repair(Action::RecreateChild), &Clock(now))
+        .unwrap();
+    m = drive_to(m, Some(Step::StopChild), &mut now);
+    assert_eq!(m.plan()[1], Step::ReleaseUtun);
+    m = m
+        .transition(
+            Event::Failed(Reason::Observation("injected cleanup failure")),
+            &Clock(now),
+        )
+        .unwrap();
+    assert_eq!(m.pending(), Some(Step::CleanupRoutes));
+    assert!(!m.plan().contains(&Step::ReleaseUtun));
+    // The skipped release remains a retry obligation, not a completion.
+    m = drive_to(m, Some(Step::ReleaseUtun), &mut now);
+    assert!(
+        m.transition(Event::Completed(Step::ReleaseUtun), &Clock(now))
+            .is_ok()
+    );
+}
+
+#[test]
+fn leave_release_waits_for_every_earlier_cleanup() {
+    for failed in [
+        Step::StopChild,
+        Step::CleanupRoutes,
+        Step::CleanupDns,
+        Step::CleanupArtifacts,
+        Step::RemoveAnchor,
+    ] {
+        let mut now = 102;
+        let mut m = joined().transition(Event::Leave, &Clock(now)).unwrap();
+        m = drive_to(m, Some(failed), &mut now);
+        m = m
+            .transition(
+                Event::Failed(Reason::Observation("injected cleanup failure")),
+                &Clock(now),
+            )
+            .unwrap();
+        for _ in 0..20 {
+            assert_ne!(m.pending(), Some(Step::ReleaseUtun), "{failed:?}");
+            if !m.plan().contains(&Step::ReleaseUtun) {
+                break;
+            }
+            now = executor_time(&m, now);
+            m = m
+                .transition(checked_completion_at(&m, now), &Clock(now))
+                .unwrap();
+        }
+        assert!(!m.plan().contains(&Step::ReleaseUtun), "{failed:?}");
+        assert_eq!(m.durable().pending_cleanup, [failed, Step::ReleaseUtun]);
+        m = Machine::restart(m.durable().clone());
+        m = drive_to(m, Some(Step::ReleaseUtun), &mut now);
+        assert_eq!(m.durable().pending_cleanup, [Step::ReleaseUtun]);
+        assert!(
+            m.transition(Event::Completed(Step::ReleaseUtun), &Clock(now))
+                .is_ok()
+        );
+    }
 }

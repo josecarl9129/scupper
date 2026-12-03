@@ -304,6 +304,18 @@ fn crash_prefix(boundary: CrashBoundary) -> FakePlatform {
             .inject_persistent(Call::Write(Copy::A), Fault::FailedDurable),
         _ => {}
     }
+    if boundary == CrashBoundary::RemoveAnchorBeforeClearIntent {
+        // This cleanup row owns a confirmed token. Acquisition crash windows
+        // have separate rows; finish startup's unstarted reservation here.
+        drive(&mut e, 300);
+        assert_eq!(
+            e.status().accounting,
+            Accounting {
+                held: 1,
+                ..Accounting::default()
+            }
+        );
+    }
     if matches!(
         boundary,
         CrashBoundary::RemoveAnchorBeforeClearIntent | CrashBoundary::ReloadWithFailedCommit
@@ -393,8 +405,11 @@ fn generated_emergency_and_stuck_crash_restart_matrix() {
             p.calls.clear();
             let mut next = Engine::start(p).unwrap();
             assert_eq!(next.platform.calls[0], Call::AcquireInstanceLock, "{row:?}");
-            assert_eq!(next.machine.durable().hold, hold, "{row:?}");
-            assert!(next.machine.durable().join_intended, "{row:?}");
+
+            if boundary != CrashBoundary::RemoveAnchorBeforeClearIntent {
+                assert_eq!(next.machine.durable().hold, hold, "{row:?}");
+                assert!(next.machine.durable().join_intended, "{row:?}");
+            }
             if reservation && !reboot {
                 // The pre-emergency normal acquisition was already reserved;
                 // emergency reserve-before-effect consumes the second slot.
@@ -445,6 +460,38 @@ fn generated_emergency_and_stuck_crash_restart_matrix() {
                 "latency {row:?}"
             );
             oracle(&mut next);
+            if boundary == CrashBoundary::RemoveAnchorBeforeClearIntent {
+                // Stuck Leave now journals its cleanup before removing the anchor.
+                // Restart must finish that Leave rather than restore join intent.
+                assert!(!next.machine.durable().join_intended, "{row:?}");
+                drive(&mut next, 800);
+                oracle(&mut next);
+                assert_eq!(next.status().text, "left", "{row:?}");
+                assert!(next.platform.anchor.is_none(), "{row:?}");
+                assert!(next.platform.held_utun.is_none(), "{row:?}");
+                assert!(next.platform.calls.contains(&Call::ReleaseUtun), "{row:?}");
+                assert!(!next.platform.calls.contains(&Call::Spawn), "{row:?}");
+                assert!(next.committed.machine.pending_cleanup.is_empty());
+                assert_eq!(
+                    next.status().accounting,
+                    Accounting::default(),
+                    "{row:?}: {:?}, {:?}, {:?}",
+                    next.machine.durable(),
+                    next.snapshot.references,
+                    next.machine.plan()
+                );
+                if !reboot {
+                    for token in &before_tokens {
+                        assert!(
+                            next.platform.calls.contains(&Call::Release(*token)),
+                            "{row:?}"
+                        );
+                        assert!(!next.platform.tokens.contains_key(token), "{row:?}");
+                    }
+                }
+                rows += 1;
+                continue;
+            }
             drive(&mut next, 800);
             oracle(&mut next);
             elapse(&mut next, 2);

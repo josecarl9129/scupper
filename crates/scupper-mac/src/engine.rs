@@ -128,6 +128,7 @@ pub const fn step_class(step: Step) -> Class {
         | Step::ReplaceAnchor(_)
         | Step::VerifyReplacement(_)
         | Step::StopChild
+        | Step::ReleaseUtun
         | Step::CleanupRoutes
         | Step::CleanupDns
         | Step::CleanupArtifacts
@@ -1878,6 +1879,7 @@ fn tool_family(step: Step) -> Option<Tool> {
 fn cleanup_item(step: Step) -> &'static str {
     match step {
         Step::StopChild => "owned process",
+        Step::ReleaseUtun => "utun handle",
         Step::CleanupRoutes => "routes",
         Step::CleanupDns => "DNS key",
         Step::CleanupArtifacts => "artifacts",

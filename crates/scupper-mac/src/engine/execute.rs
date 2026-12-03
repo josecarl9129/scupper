@@ -201,6 +201,13 @@ impl<P: Platform> Engine<P> {
                 self.child = Some(child);
                 Ok((Event::ChildStarted(tunnel), None, None))
             }
+            Step::ReleaseUtun => {
+                let d = self.deadline();
+                self.platform
+                    .release_utun(d)
+                    .map_err(|_| SysError::Failed("utun release unconfirmed"))?;
+                completed()
+            }
             Step::StopChild => {
                 // Signal the current unreaped child before sweeping historical
                 // records and other owned survivors with a fresh start recheck.

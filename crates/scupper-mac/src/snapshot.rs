@@ -890,6 +890,7 @@ step_records! {
     29 => RemoveAnchor,
     30 => ReleaseReference,
     31 => ClearIntent,
+    32 => ReleaseUtun,
 }
 
 /// Version-one failure mirror; reason text is never treated as executable input.
@@ -1048,7 +1049,7 @@ pub struct DurableRecord {
     #[serde(deserialize_with = "deserialize_optional_counter")]
     pub previous_generation: Option<u64>,
     /// Persisted core `pending_cleanup`.
-    pub pending_cleanup: BoundedVec<StepRecord, 5>,
+    pub pending_cleanup: BoundedVec<StepRecord, 6>,
     /// Persisted core `cleanup_errors`.
     pub cleanup_errors: BoundedVec<(StepRecord, ReasonRecord), 8>,
     /// Persisted core `last_error`.
@@ -1172,12 +1173,13 @@ impl DurableRecord {
     }
 }
 fn validate_durable(result: Durable) -> Result<Durable, SysError> {
-    const CLEANUP: [Step; 5] = [
+    const CLEANUP: [Step; 6] = [
         Step::StopChild,
         Step::CleanupRoutes,
         Step::CleanupDns,
         Step::CleanupArtifacts,
         Step::RemoveAnchor,
+        Step::ReleaseUtun,
     ];
     if counter(result.reference_sequence).is_err()
         || result
@@ -1207,6 +1209,9 @@ fn validate_durable(result: Durable) -> Result<Durable, SysError> {
             return Err(SysError::Failed("journal cleanup order"));
         }
         previous = Some(index);
+    }
+    if !result.pending_cleanup.is_empty() && !result.pending_cleanup.contains(&Step::ReleaseUtun) {
+        return Err(SysError::Failed("journal cleanup missing utun release"));
     }
     if !result.leaving && !result.pending_cleanup.is_empty()
         || result.older_references.len()

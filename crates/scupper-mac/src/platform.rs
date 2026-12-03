@@ -656,6 +656,18 @@ pub trait Platform {
     /// exact (pid, start), never this record's executable identity or group.
     /// Infallible, read-only, and never drops records when children are reaped.
     fn spawned_children(&self) -> &[Child];
+    /// Hold at most one utun handle. Close it on release; with no held handle,
+    /// return `Ok(())`. If an owned child that may hold the fd is not confirmed
+    /// gone, return `Err` and retain the handle. Child death/reaping alone never
+    /// releases the adapter's handle. The lifecycle calls this only after Leave's
+    /// `RemoveAnchor`, or after Recover's `VerifyPreTunnel` and `StopChild` in the
+    /// same operation. `StopChild` must never close the held handle.
+    fn release_utun(&mut self, deadline: Deadline) -> Result<(), SysError>;
+    /// Create the utun control socket, pass it as fd 3 with `WG_TUN_FD=3`, and
+    /// keep the handle. Refuse to spawn while a handle is already held.
+    /// On failure after creating the handle, close it only if no child can hold
+    /// fd 3. If a child may hold it (including an uncertain spawn or timeout),
+    /// retain it for `ReleaseUtun` after the child is confirmed gone.
     /// Spawn wireguard-go with `-f` in the helper's own process group, without
     /// setsid/setpgid, after reserved generation and confirmed sweep. The child
     /// must not fork. launchd must use AbandonProcessGroup=false so every helper
@@ -679,7 +691,8 @@ pub trait Platform {
         deadline: Deadline,
     ) -> Result<Child, SysError>;
     /// Write typed configuration. **Mutating tool** for addresses/MTU/routes/DNS;
-    /// UAPI is a cancellable socket write. Success complete/reaped (or socket
+    /// UAPI authenticates every connection before writing any byte, including
+    /// read-back connections. It is a cancellable socket write. Success complete/reaped (or socket
     /// closed); error/timeout may leave partial settings; Unknown may open fence.
     fn configure(
         &mut self,
@@ -696,6 +709,9 @@ pub trait Platform {
     ) -> Result<Option<Setting>, SysError>;
     /// Read-only current child/utun identity verification. Success complete; error
     /// or timeout is incomplete and cannot establish ownership; no effects.
+    /// All of the child's utun control sockets must match the held handle's
+    /// kernel socket identity (`soi_so`) and unit, with at least one present.
+    /// A name alone is never identity; no held handle means verification fails.
     fn identity(&mut self, child: &Child, deadline: Deadline) -> Result<Tunnel, SysError>;
     /// Read-only cheap facts, complete only for these positive checks, never a full
     /// proof. Error/timeout is incomplete, proves no absence, and has no effects.
@@ -756,15 +772,13 @@ pub trait Platform {
     /// **Mutating tool**: remove fixed DNS key, confirming absence (already absent
     /// also complete). Error/timeout may remove it; Unknown may keep fence open.
     fn cleanup_dns(&mut self, deadline: Deadline) -> Result<(), SysError>;
-    /// Complete inventory of helper-managed run artifacts, including generation
-    /// name files, child sockets and partial/temporary files. Exclude the lifetime
-    /// instance lock and control socket needed to serve requests. Unknown entries
-    /// in the managed namespace and enumeration errors/truncation prove no absence.
+    /// Inventory only `/var/run/wireguard/<recorded utun name>.sock` as
+    /// product-owned. Other directory entries are not ours and do not make the
+    /// inventory fail. Enumeration errors/truncation prove no absence.
     fn managed_artifacts(&mut self, deadline: Deadline) -> Enumeration<Vec<String>>;
-    /// Remove the managed artifacts enumerated by `managed_artifacts`, retaining
-    /// the lifetime lock and control socket. Already absent is complete.
-    /// Filesystem mutation, no tool child. Error/timeout may partially remove files;
-    /// never implies complete cleanup or rollback.
+    /// Remove only `/var/run/wireguard/<recorded utun name>.sock` identified by
+    /// `managed_artifacts`; other entries are not product-owned. Already absent
+    /// is complete. Error/timeout never implies complete cleanup or rollback.
     fn cleanup_artifacts(&mut self, deadline: Deadline) -> Result<(), SysError>;
     /// **Mutating tool**: remove active configuration in the fixed owned anchor.
     /// A build outside the reviewed anchor table returns the distinct unsupported

@@ -15,8 +15,8 @@ use crate::{
         Child, Deadline, Enumeration, ExeId, Fence, Platform, ProcInfo, SpawnAttributes, SysError,
         WriteOutcome,
         tests::{
-            ContractHarness, ExeIdentity, Readback, SelectiveInterfaceStates, pretunnel_fixture,
-            run_anchor_contracts, run_core_contracts,
+            Capability, ContractHarness, ExeIdentity, Readback, SelectiveInterfaceStates,
+            pretunnel_fixture, run_anchor_contracts, run_core_contracts,
         },
     },
     snapshot::{self, Copy, CopyClass, Snapshot},
@@ -345,6 +345,9 @@ struct Harness {
     build: String,
 }
 impl ContractHarness<NativePlatform> for Harness {
+    fn utun_handoff(&self) -> Capability {
+        crate::platform::tests::NATIVE_UTUN_HANDOFF
+    }
     fn platform(&mut self) -> &mut NativePlatform {
         &mut self.p
     }
@@ -409,7 +412,7 @@ fn contracts(out: &Path, r: &mut CaseResult) -> Result<()> {
         build: pftext::Build::system()?.as_str().into(),
     };
     let mut core = case(out, "Q-CONTRACTS-core", |r| {
-        run_core_contracts(&mut h)?;
+        let counts = run_core_contracts(&mut h)?;
         env(
             !h.p.call_trace()
                 .iter()
@@ -417,8 +420,11 @@ fn contracts(out: &Path, r: &mut CaseResult) -> Result<()> {
             "core contract trace overflow",
         )?;
         r.verdict = Verdict::AssumptionHolds;
-        r.detail =
-            "storage, reference and process contracts completed independently of anchors".into();
+        r.detail = format!(
+            "storage, reference and process contracts completed independently of anchors; {}; skipped contracts: {}",
+            h.utun_handoff().utun_detail(),
+            counts.skipped,
+        );
         r.iterations = 1;
         Ok(())
     })?;
@@ -476,7 +482,10 @@ fn contracts(out: &Path, r: &mut CaseResult) -> Result<()> {
     )?;
     r.iterations = 1;
     r.verdict = Verdict::AssumptionHolds;
-    r.detail = "shared native contract suite completed with reviewed independent readbacks".into();
+    r.detail = format!(
+        "shared native contract suite completed with reviewed independent readbacks; {}",
+        h.utun_handoff().utun_detail(),
+    );
     Ok(())
 }
 

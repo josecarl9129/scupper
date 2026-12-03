@@ -484,7 +484,10 @@ fn probe_containment_preserves_pre_persist_leaving_snapshot_validity() {
     assert!(e.snapshot.machine.leaving);
     assert_eq!(
         e.snapshot.machine.pending_cleanup.to_vec(),
-        vec![snapshot::StepRecord::from(Step::RemoveAnchor)]
+        vec![
+            snapshot::StepRecord::from(Step::RemoveAnchor),
+            snapshot::StepRecord::from(Step::ReleaseUtun)
+        ]
     );
     assert!(e.stuck_entry.is_none());
     assert_ne!(e.mode, Mode::Stuck);
@@ -508,6 +511,7 @@ fn probe_containment_pre_persist_leaving_keeps_full_reference_cleanup() {
             Step::CleanupDns,
             Step::CleanupArtifacts,
             Step::RemoveAnchor,
+            Step::ReleaseUtun,
         ]
         .map(snapshot::StepRecord::from)
         .to_vec()

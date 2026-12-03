@@ -318,6 +318,7 @@ impl<P: Platform> Engine<P> {
                 Step::CleanupDns,
                 Step::CleanupArtifacts,
                 Step::RemoveAnchor,
+                Step::ReleaseUtun,
                 Step::ClearIntent,
             ]));
         }
@@ -603,6 +604,41 @@ impl<P: Platform> Engine<P> {
             self.snapshot.requests = requests;
         }
     }
+    fn journal_stuck_cleanup(&mut self, pending: &VecDeque<Step>) {
+        if !self.adopted {
+            return;
+        }
+        let mut durable = self
+            .snapshot
+            .machine
+            .to_core()
+            .unwrap_or_else(|_| self.machine.durable().clone());
+        durable.leaving = true;
+        durable.leave_requested = true;
+        durable.join_intended = false;
+        durable.pending_cleanup = pending
+            .iter()
+            .copied()
+            .filter(|step| *step != Step::ClearIntent)
+            .collect();
+        durable.cleanup_errors.retain(|(step, _)| {
+            !matches!(
+                step,
+                Step::StopChild
+                    | Step::CleanupRoutes
+                    | Step::CleanupDns
+                    | Step::CleanupArtifacts
+                    | Step::RemoveAnchor
+                    | Step::ReleaseUtun
+            ) || durable.pending_cleanup.contains(step)
+        });
+        if let Ok(record) = DurableRecord::try_from(&durable) {
+            self.snapshot.machine = record;
+            // A failed write retains the older, more conservative cleanup tail.
+            // Cleanup remains safe to repeat after restart, including release.
+            self.commit_if_changed();
+        }
+    }
     pub(super) fn run_stuck_leave(&mut self) {
         if self.stuck_leave.is_some() {
             let ready = self.prepare_emergency_fence();
@@ -619,9 +655,13 @@ impl<P: Platform> Engine<P> {
         let Some(mut pending) = self.stuck_leave.take() else {
             return;
         };
+        self.journal_stuck_cleanup(&pending);
         let mut failed = VecDeque::new();
         while let Some(step) = pending.pop_front() {
-            if self.execute(step).is_err() {
+            // Never cross the release boundary after an unconfirmed cleanup.
+            if (matches!(step, Step::ReleaseUtun | Step::ClearIntent) && !failed.is_empty())
+                || self.execute(step).is_err()
+            {
                 if step == Step::ClearIntent {
                     self.left_verified = false;
                 }
@@ -633,6 +673,7 @@ impl<P: Platform> Engine<P> {
             if !failed.contains(&Step::ClearIntent) {
                 failed.push_back(Step::ClearIntent);
             }
+            self.journal_stuck_cleanup(&failed);
             self.stuck_leave = Some(failed);
             self.leave_delay = if self.leave_delay == 0 {
                 1
@@ -657,6 +698,9 @@ impl<P: Platform> Engine<P> {
     #[allow(clippy::too_many_lines)] // Preserve the complete evidence union and commit Left together.
     fn commit_stuck_left(&mut self) -> bool {
         self.left_verified = true;
+        if !self.adopted && self.snapshot.validate().is_err() {
+            return false;
+        }
         // Before startup adopts its reducer, the default machine is only a
         // placeholder. The validated snapshot still owns release authority.
         let startup = (!self.adopted)
@@ -811,5 +855,83 @@ impl<P: Platform> Engine<P> {
         self.complete_leave_requests();
         self.left_verified = true;
         self.commit_if_changed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::platform::fake::{Call, FakePlatform};
+
+    #[test]
+    fn stuck_cleanup_never_journals_before_snapshot_adoption() {
+        for invalid in [false, true] {
+            let mut e = Engine::start(FakePlatform::new().unwrap()).unwrap();
+            e.adopted = false;
+            e.snapshot.machine.previous_generation = Some(7);
+            e.snapshot.machine.reference_sequence = 12;
+            e.snapshot.machine.hold = true;
+            e.snapshot.machine.join_intended = !invalid;
+            assert_eq!(e.snapshot.machine.to_core().is_err(), invalid);
+            let before = e.snapshot.clone();
+            let committed = e.committed.clone();
+            e.platform.calls.clear();
+            e.journal_stuck_cleanup(&VecDeque::from([Step::ReleaseUtun, Step::ClearIntent]));
+            assert_eq!(e.snapshot, before);
+            assert_eq!(e.committed, committed);
+            assert!(
+                !e.platform
+                    .calls
+                    .iter()
+                    .any(|call| matches!(call, Call::Write(_)))
+            );
+            if invalid {
+                assert!(!e.commit_stuck_left());
+                assert_eq!(e.snapshot, before);
+                assert_eq!(e.committed, committed);
+            }
+        }
+    }
+
+    #[test]
+    fn stuck_cleanup_journal_retains_leave_reference_error() {
+        let mut p = FakePlatform::new().unwrap();
+        let initial = snapshot::Snapshot::initial(Some(501), p.boot.clone());
+        let bytes = snapshot::encode(1, &initial).unwrap();
+        for copy in [snapshot::Copy::A, snapshot::Copy::B] {
+            assert_eq!(
+                p.create_copy(copy, &bytes, platform::Deadline(105)),
+                platform::WriteOutcome::Synced
+            );
+        }
+        let mut e = Engine::start(p).unwrap();
+        e.run_until_quiescent(100);
+        assert!(e.adopted);
+        let reason = Reason::Observation("injected cleanup failure");
+        let durable = Durable {
+            leaving: true,
+            leave_requested: true,
+            pending_cleanup: vec![Step::CleanupDns, Step::ReleaseUtun],
+            cleanup_errors: vec![
+                (Step::CleanupDns, reason.clone()),
+                (Step::ReconcileReference, reason.clone()),
+            ],
+            reference_error: Some(reason.clone()),
+            ..Durable::default()
+        };
+        e.snapshot.machine = DurableRecord::try_from(&durable).unwrap();
+        e.snapshot.references = [None, None];
+        assert!(e.snapshot.validate().is_ok());
+        e.journal_stuck_cleanup(&VecDeque::from([Step::ReleaseUtun, Step::ClearIntent]));
+        assert!(e.snapshot.validate().is_ok(), "{:?}", e.snapshot.validate());
+        assert_eq!(e.snapshot, e.committed);
+        let recorded = e.committed.machine.to_core().unwrap();
+        assert_eq!(recorded.pending_cleanup, [Step::ReleaseUtun]);
+        assert_eq!(
+            recorded.cleanup_errors,
+            [(Step::ReconcileReference, reason.clone())]
+        );
+        assert_eq!(recorded.reference_error, Some(reason));
     }
 }

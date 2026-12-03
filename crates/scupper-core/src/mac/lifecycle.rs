@@ -66,6 +66,8 @@ pub enum Step {
     VerifyReplacement(Form),
     /// Stop and reap owned child.
     StopChild,
+    /// Close the held utun only after name-dependent policy and child cleanup.
+    ReleaseUtun,
     /// Remove owned routes.
     CleanupRoutes,
     /// Remove owned DNS key.
@@ -79,12 +81,13 @@ pub enum Step {
     /// Clear Leave intent after connectivity cleanup, retaining reference accounting.
     ClearIntent,
 }
-const CLEANUP: [Step; 5] = [
+const CLEANUP: [Step; 6] = [
     Step::StopChild,
     Step::CleanupRoutes,
     Step::CleanupDns,
     Step::CleanupArtifacts,
     Step::RemoveAnchor,
+    Step::ReleaseUtun,
 ];
 /// Tunnel health is independent of firewall enforcement.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -394,6 +397,9 @@ pub struct Machine {
     joined_unknown_retries: u8,
     // A held restart sweeps old resources once, before becoming idle-held.
     hold_policy: super::policy::Kind,
+    // Evidence belongs to the current recovery, never restored from disk.
+    release_pre_tunnel_verified: bool,
+    release_child_stopped: bool,
     hold_cleanup: bool,
     hold_cleanup_retries: Vec<HoldCleanupRetry>,
 }
@@ -467,6 +473,8 @@ impl Machine {
             settling_flush: None,
             joined_unknown_retries: 0,
             hold_policy: super::policy::Kind::Installed(Form::PreTunnel),
+            release_pre_tunnel_verified: false,
+            release_child_stopped: false,
             hold_cleanup,
             hold_cleanup_retries: Vec::new(),
         };
@@ -688,6 +696,7 @@ impl Machine {
     /// # Errors
     /// Rejects out-of-order completions and stale/wrong-generation proofs.
     pub fn transition(&self, event: Event, clock: &impl SleepCountingClock) -> Result<Self, Error> {
+        self.check_utun_release()?;
         let now = clock.now();
         let mut next = self.clone();
         // Retained independently of status: replacement/invalidation cannot erase expiry.
@@ -702,6 +711,7 @@ impl Machine {
                 next.effect_since = now;
             }
             next.prepare_reference();
+            next.check_utun_release()?;
             return Ok(next);
         }
         let acquisition_boundary = matches!(event, Event::ReferenceAcquiredFor { sequence, .. }
@@ -780,6 +790,7 @@ impl Machine {
         }
         next.clear_reference_error();
         next.prepare_reference();
+        next.check_utun_release()?;
         Ok(next)
     }
     fn observe_disabled(&mut self, event: &Event) {
@@ -1016,7 +1027,11 @@ impl Machine {
     fn is_hold_cleanup(step: Step) -> bool {
         matches!(
             step,
-            Step::StopChild | Step::CleanupRoutes | Step::CleanupDns | Step::CleanupArtifacts
+            Step::StopChild
+                | Step::ReleaseUtun
+                | Step::CleanupRoutes
+                | Step::CleanupDns
+                | Step::CleanupArtifacts
         )
     }
     fn background_only(&self) -> bool {
@@ -1045,6 +1060,7 @@ impl Machine {
         let Some(retry) = self
             .hold_cleanup_retries
             .iter()
+            .filter(|retry| retry.step != Step::ReleaseUtun || self.utun_release_allowed())
             .min_by_key(|retry| retry.until)
         else {
             return;
@@ -1386,6 +1402,8 @@ impl Machine {
             !self.closing.active && matches!(retry.target, Step::FlushStates | Step::VerifyJoined)
         });
         self.invalidate(true);
+        self.release_pre_tunnel_verified = false;
+        self.release_child_stopped = false;
         self.operation = Some(op);
         self.pending.clear();
         self.abort_requested = false;
@@ -1433,9 +1451,17 @@ impl Machine {
         {
             self.pending.push(Step::ReconcileReference);
         }
-        if op == Operation::Recover && (!self.durable.hold || self.hold_cleanup) {
+        if op == Operation::Recover
+            && (!self.durable.hold
+                || self.hold_cleanup
+                || self
+                    .hold_cleanup_retries
+                    .iter()
+                    .any(|retry| retry.step == Step::ReleaseUtun))
+        {
             self.pending.extend([
                 Step::StopChild,
+                Step::ReleaseUtun,
                 Step::CleanupRoutes,
                 Step::CleanupDns,
                 Step::CleanupArtifacts,
@@ -1482,10 +1508,49 @@ impl Machine {
             self.pending.push(Step::ClearIntent);
         }
     }
+    fn utun_release_allowed(&self) -> bool {
+        self.installed_form != Some(Form::Joined)
+            && if self.durable.leaving {
+                // Keep release last even if independent earlier cleanup failed.
+                // This also makes every nonempty persisted tail contain release.
+                self.installed_form.is_none() && self.durable.pending_cleanup == [Step::ReleaseUtun]
+            } else {
+                self.installed_form == Some(Form::PreTunnel)
+                    && self.release_pre_tunnel_verified
+                    && self.release_child_stopped
+            }
+    }
+    fn check_utun_release(&self) -> Result<(), Error> {
+        if self.pending() == Some(Step::ReleaseUtun) && !self.utun_release_allowed() {
+            return Err(Error("utun release prerequisites unconfirmed"));
+        }
+        Ok(())
+    }
     fn advance(&mut self, now: u64) {
         let completed = self.pending.remove(0);
         if self.closing.retry.is_some_and(|r| r.target == completed) {
             self.closing.retry = None;
+        }
+        if self.pending() == Some(Step::ReleaseUtun)
+            && !self.utun_release_allowed()
+            && (self.durable.leaving || self.durable.hold)
+        {
+            // Leave retains the durable obligation; hold schedules a retry.
+            // Otherwise keep the invalid head for check_utun_release to reject.
+            self.pending.remove(0);
+            if self.durable.hold
+                && self.operation != Some(Operation::Leave)
+                && !self
+                    .hold_cleanup_retries
+                    .iter()
+                    .any(|r| r.step == Step::ReleaseUtun)
+            {
+                self.hold_cleanup_retries.push(HoldCleanupRetry {
+                    step: Step::ReleaseUtun,
+                    until: now.saturating_add(1),
+                    delay: 1,
+                });
+            }
         }
         self.retarget_joined_wait();
         if (self.pending() == Some(Step::VerifyPreTunnel)
@@ -1674,6 +1739,7 @@ impl Machine {
                         | Step::FlushStates
                         | Step::VerifyPreTunnel
                         | Step::StopChild
+                        | Step::ReleaseUtun
                         | Step::CleanupRoutes
                         | Step::CleanupDns
                         | Step::CleanupArtifacts
@@ -1986,6 +2052,7 @@ impl Machine {
                         });
                     }
                     Step::StopChild => {
+                        self.release_child_stopped = true;
                         self.tunnel = None;
                         self.tunnel_health = TunnelHealth::Down;
                     }
@@ -2374,6 +2441,12 @@ impl Machine {
                             self.durable.retry_attempts = 0;
                             self.rejoin_deadline = None;
                         }
+                        if form == Form::PreTunnel
+                            && self.pending() == Some(Step::VerifyPreTunnel)
+                            && self.operation == Some(Operation::Recover)
+                        {
+                            self.release_pre_tunnel_verified = true;
+                        }
                         self.enforcement = Verdict::Protected(proof);
                         if self.pending() == Some(expected_step) {
                             self.advance(now);
@@ -2612,6 +2685,62 @@ mod expected_policy_tests {
             lockdown
                 .transition(Event::ReadbackValidated(lockdown_baseline()), &Now(100))
                 .is_ok()
+        );
+    }
+    #[test]
+    fn recover_advance_rejects_release_without_current_evidence() {
+        for (form, verified) in [
+            (Some(Form::PreTunnel), false),
+            (Some(Form::Joined), true),
+            (None, true),
+        ] {
+            let mut machine = Machine::restart(Durable::default());
+            machine.operation = Some(Operation::Recover);
+            machine.pending = vec![Step::StopChild, Step::ReleaseUtun, Step::CleanupRoutes];
+            machine.installed_form = form;
+            machine.release_pre_tunnel_verified = verified;
+            assert_eq!(
+                machine
+                    .transition(Event::Completed(Step::StopChild), &Now(100))
+                    .unwrap_err(),
+                Error("utun release prerequisites unconfirmed")
+            );
+            assert_eq!(machine.pending(), Some(Step::StopChild));
+        }
+    }
+
+    #[test]
+    fn release_invariant_rejects_missing_dependencies_and_joined_policy() {
+        for (form, verified, stopped) in [
+            (Some(Form::Joined), true, true),
+            (Some(Form::PreTunnel), false, true),
+            (Some(Form::PreTunnel), true, false),
+            (None, true, true),
+        ] {
+            let mut machine = Machine::restart(Durable::default());
+            machine.operation = Some(Operation::Recover);
+            machine.pending = vec![Step::ReleaseUtun];
+            machine.installed_form = form;
+            machine.release_pre_tunnel_verified = verified;
+            machine.release_child_stopped = stopped;
+            assert!(
+                machine
+                    .transition(Event::Completed(Step::ReleaseUtun), &Now(100))
+                    .is_err()
+            );
+        }
+        let mut machine = Machine::restart(Durable {
+            leaving: true,
+            leave_requested: true,
+            pending_cleanup: vec![Step::RemoveAnchor, Step::ReleaseUtun],
+            ..Durable::default()
+        });
+        // Even with no remembered installed form, the durable obligation wins.
+        machine.pending = vec![Step::ReleaseUtun];
+        assert!(
+            machine
+                .transition(Event::Completed(Step::ReleaseUtun), &Now(100))
+                .is_err()
         );
     }
 }

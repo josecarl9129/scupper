@@ -853,7 +853,7 @@ fn raw_maximal() -> Snapshot {
             reference_sequence: COUNTER_MAX - 1,
             enforcement_error: Some(reason.clone()),
             previous_generation: Some(COUNTER_MAX - 1),
-            pending_cleanup: vec![step; 5].try_into().unwrap(),
+            pending_cleanup: vec![step; 6].try_into().unwrap(),
             cleanup_errors: vec![(step, reason.clone()); 8].try_into().unwrap(),
             last_error: Some(reason),
         },
@@ -965,7 +965,7 @@ fn from_machine(machine: &Machine) -> Snapshot {
 }
 fn check_round_trip(machine: &Machine) {
     let d = machine.durable();
-    assert!(d.pending_cleanup.len() <= 5);
+    assert!(d.pending_cleanup.len() <= 6);
     assert!(d.cleanup_errors.len() <= 8);
     assert!(
         d.cleanup_errors
@@ -1370,7 +1370,13 @@ fn every_producer_reason_literal_fits_and_round_trips_exactly() {
 fn every_failable_leave_and_hold_cleanup_step_stays_bounded() {
     let mut attempted = Vec::new();
     let mut max_errors = 0;
-    for (hold, only_clear) in [(false, false), (true, false), (false, true)] {
+    for (hold, only) in [
+        (false, None),
+        (true, None),
+        (false, Some(Step::ClearIntent)),
+        (false, Some(Step::ReleaseUtun)),
+        (true, Some(Step::ReleaseUtun)),
+    ] {
         let (mut machine, mut now, mut token) = if hold {
             (
                 Machine::restart(
@@ -1402,8 +1408,10 @@ fn every_failable_leave_and_hold_cleanup_step_stays_bounded() {
                     .unwrap();
                 continue;
             };
-            let event = if (only_clear && step == Step::ClearIntent)
-                || (!only_clear
+            let event = if only == Some(step)
+                || (step == Step::ReconcileReference
+                    && !machine.durable().uncertain_acquires.is_empty())
+                || (only.is_none()
                     && matches!(
                         step,
                         Step::StopChild
@@ -1427,13 +1435,14 @@ fn every_failable_leave_and_hold_cleanup_step_stays_bounded() {
         }
     }
     // ReleaseReference is deliberately removed from core's cleanup plan; checked
-    // exact settlements replace it. All seven currently reachable failable steps run.
+    // exact settlements replace it. All eight currently reachable failable steps run.
     for step in [
         Step::StopChild,
         Step::CleanupRoutes,
         Step::CleanupDns,
         Step::CleanupArtifacts,
         Step::RemoveAnchor,
+        Step::ReleaseUtun,
         Step::ClearIntent,
         Step::ReconcileReference,
     ] {
@@ -1752,4 +1761,78 @@ fn snapshot_with_previous_foreign_observation_error_still_loads() {
         snapshot.validate().unwrap().last_error,
         Some(Reason::Observation("persisted effect failure"))
     );
+}
+
+#[test]
+fn utun_release_round_trips_in_every_cleanup_tail_and_rejects_older_lists() {
+    let cleanup = [
+        Step::StopChild,
+        Step::CleanupRoutes,
+        Step::CleanupDns,
+        Step::CleanupArtifacts,
+        Step::RemoveAnchor,
+        Step::ReleaseUtun,
+    ];
+    assert_eq!(StepRecord::from(Step::ReleaseUtun).tag, 32);
+    assert_eq!(
+        StepRecord::from(Step::ReleaseUtun).to_core().unwrap(),
+        Step::ReleaseUtun
+    );
+    assert!(
+        StepRecord {
+            tag: 32,
+            argument: 1
+        }
+        .to_core()
+        .is_err()
+    );
+    for offset in 0..=cleanup.len() {
+        let d = Durable {
+            leaving: true,
+            leave_requested: true,
+            pending_cleanup: cleanup[offset..].to_vec(),
+            cleanup_errors: vec![(
+                Step::ReleaseUtun,
+                Reason::Observation("utun release unconfirmed"),
+            )],
+            ..Durable::default()
+        };
+        let mut snapshot = Snapshot::initial(None, None);
+        snapshot.machine = DurableRecord::try_from(&d).unwrap();
+        let CopyClass::V {
+            snapshot: decoded, ..
+        } = class(1, &snapshot)
+        else {
+            panic!("utun cleanup tail rejected");
+        };
+        assert_eq!(decoded.validate().unwrap(), d);
+    }
+    for old in [cleanup[..5].to_vec(), vec![Step::RemoveAnchor]] {
+        let mut d = Durable {
+            leaving: true,
+            leave_requested: true,
+            pending_cleanup: old,
+            ..Durable::default()
+        };
+        assert!(DurableRecord::try_from(&d).unwrap().to_core().is_err());
+        d.pending_cleanup.push(Step::ReleaseUtun);
+        let mut record = DurableRecord::try_from(&d).unwrap();
+        record.pending_cleanup = d.pending_cleanup[..d.pending_cleanup.len() - 1]
+            .iter()
+            .copied()
+            .map(StepRecord::from)
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        assert!(record.to_core().is_err());
+    }
+    let mut d = Durable {
+        leaving: true,
+        leave_requested: true,
+        pending_cleanup: vec![Step::ReleaseUtun, Step::RemoveAnchor],
+        ..Durable::default()
+    };
+    assert!(DurableRecord::try_from(&d).unwrap().to_core().is_err());
+    d.pending_cleanup = vec![Step::ReleaseUtun, Step::ReleaseUtun];
+    assert!(DurableRecord::try_from(&d).unwrap().to_core().is_err());
 }

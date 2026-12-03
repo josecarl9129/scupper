@@ -1250,6 +1250,10 @@ impl Platform for NativePlatform {
         self.trace_call("spawned_children");
         &self.records.history
     }
+    fn release_utun(&mut self, _deadline: Deadline) -> Result<(), SysError> {
+        // The next round creates the held utun handle; none exists yet.
+        Ok(())
+    }
     fn spawn(
         &mut self,
         generation: TunnelGeneration,

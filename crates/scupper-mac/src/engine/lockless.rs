@@ -229,6 +229,7 @@ impl<P: Platform> Engine<P> {
         // This is only staged in memory here; ownership still gates writes.
         if self.emergency_last_load_at.is_some() && !self.snapshot.machine.join_intended {
             let remove = snapshot::StepRecord::from(super::Step::RemoveAnchor);
+            let release = snapshot::StepRecord::from(super::Step::ReleaseUtun);
             // A crash can persist probe-only Leave staging before removal.
             // Its anchor-only tail has no admitted Leave request; preserve the
             // internal error when resuming that tail in a new incarnation.
@@ -243,7 +244,7 @@ impl<P: Platform> Engine<P> {
                     .machine
                     .pending_cleanup
                     .iter()
-                    .all(|step| *step == remove)
+                    .all(|step| *step == remove || *step == release)
             {
                 self.containment_cleanup_only = true;
             }
@@ -279,7 +280,14 @@ impl<P: Platform> Engine<P> {
                 // Durable Leave owns its entire remaining cleanup plan.
                 if !staging_failed && !machine.pending_cleanup.contains(&remove) {
                     let mut cleanup = machine.pending_cleanup.to_vec();
-                    cleanup.push(remove);
+                    let index = cleanup
+                        .iter()
+                        .position(|step| *step == release)
+                        .unwrap_or(cleanup.len());
+                    cleanup.insert(index, remove);
+                    if !cleanup.contains(&release) {
+                        cleanup.push(release);
+                    }
                     if let Ok(cleanup) = cleanup.try_into() {
                         machine.pending_cleanup = cleanup;
                     }
@@ -288,7 +296,7 @@ impl<P: Platform> Engine<P> {
                 self.containment_cleanup_only = true;
                 machine.leave_requested = true;
                 machine.leaving = true;
-                if let Ok(cleanup) = vec![remove].try_into() {
+                if let Ok(cleanup) = vec![remove, release].try_into() {
                     machine.pending_cleanup = cleanup;
                 }
             }
