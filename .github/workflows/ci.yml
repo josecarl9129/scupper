@@ -258,7 +258,7 @@ jobs:
         group: [smoke, base, tool, child, tool-mutants, child-mutants, store, pf, pf-x, pf-x-stale, probe, probe-hijack, contracts]
     runs-on: ${{ matrix.runner }}
     # Every group reserves the sum of its step ceilings (tested in test_artifacts.py).
-    timeout-minutes: ${{ matrix.group == 'contracts' && 103 || matrix.group == 'child-mutants' && 100 || matrix.group == 'pf' && 80 || matrix.group == 'probe' && 77 || 75 }}
+    timeout-minutes: ${{ matrix.group == 'contracts' && 103 || matrix.group == 'child-mutants' && 155 || matrix.group == 'child' && 110 || matrix.group == 'pf' && 80 || matrix.group == 'probe' && 77 || 75 }}
     continue-on-error: ${{ matrix.group == 'probe-hijack' }}
     env:
       CARGO_BUILD_JOBS: 2
@@ -348,7 +348,10 @@ jobs:
           for spec in 1:independent 2:empty 3:churn 4:stale 5:wrong-path; do
             cc -std=c11 -Wall -Wextra -Werror -DSTUB_MODE="${spec%%:*}" crates/scupper-darwin/probe/child-stub.c -o "qual-out/child-${spec#*:}"
           done
-          shasum -a 256 qual-out/tool-child qual-out/tool-child-x86_64 qual-out/child-* | tee qual-out/tool-sha256.txt
+          for mode in read-input first-line before-reply errno malformed oversize truncated never slowloris reexec; do
+            cc -std=c11 -Wall -Wextra -Werror -DUAPI_MODE=\"$mode\" crates/scupper-darwin/probe/uapi-stub.c -o "qual-out/uapi-$mode"
+          done
+          shasum -a 256 qual-out/tool-child qual-out/tool-child-x86_64 qual-out/child-* qual-out/uapi-* | tee qual-out/tool-sha256.txt
       - name: Compile capability probes with full diagnostics
         if: matrix.group == 'probe' || matrix.group == 'probe-hijack'
         timeout-minutes: 2
@@ -369,7 +372,7 @@ jobs:
           /usr/bin/sudo /usr/bin/install -d -o root -g wheel -m 0700 /private/var/db/scupper-qual
           /usr/bin/sudo /usr/bin/install -o root -g wheel -m 0755 target/debug/scupper-mac-qual /private/var/db/scupper-qual/scupper-mac-qual
           /usr/bin/sudo /usr/bin/install -o root -g wheel -m 0755 qual-out/abi-probe /private/var/db/scupper-qual/abi-probe
-          for binary in qual-out/probe-* qual-out/wireguard-go qual-out/base-churn qual-out/base-image-a qual-out/base-image-b qual-out/tool-child qual-out/tool-child-x86_64 qual-out/child-*; do
+          for binary in qual-out/probe-* qual-out/wireguard-go qual-out/base-churn qual-out/base-image-a qual-out/base-image-b qual-out/tool-child qual-out/tool-child-x86_64 qual-out/child-* qual-out/uapi-*; do
             if [ -f "$binary" ]; then
               shasum -a 256 "$binary" >> qual-out/built-binaries-sha256.txt
               /usr/bin/sudo /usr/bin/install -o root -g wheel -m 0755 "$binary" "/private/var/db/scupper-qual/$(basename "$binary")"
@@ -385,7 +388,7 @@ jobs:
         run: python3 crates/scupper-mac/tests/r4_native_mutations.py --group tool
       - name: Kill native child mutants and confirm restored baseline
         if: matrix.group == 'child-mutants'
-        timeout-minutes: 40
+        timeout-minutes: 90
         run: python3 crates/scupper-mac/tests/r4_native_mutations.py --group child
       - name: Preflight
         if: matrix.group != 'tool-mutants' && matrix.group != 'child-mutants'
@@ -396,7 +399,7 @@ jobs:
         timeout-minutes: 1
         run: |
           after=1080
-          if [ "${{ matrix.group }}" = child ]; then after=1800; fi
+          if [ "${{ matrix.group }}" = child ]; then after=3300; fi
           if [ "${{ matrix.group }}" = probe ]; then after=1320; fi
           if [ "${{ matrix.group }}" = pf ]; then after=1800; fi
           if [ "${{ matrix.group }}" = contracts ]; then after=3360; fi
@@ -404,7 +407,7 @@ jobs:
           /usr/bin/sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT /private/var/db/scupper-qual/scupper-mac-qual arm --group ${{ matrix.group }} --after "$after" --out /private/var/db/scupper-qual/evidence --disposable-runner
       - name: Run qualification cell
         if: matrix.group != 'tool-mutants' && matrix.group != 'child-mutants'
-        timeout-minutes: ${{ matrix.group == 'contracts' && 34 || matrix.group == 'probe' && 20 || matrix.group == 'child' && 14 || matrix.group == 'tool' && 10 || matrix.group == 'store' && 10 || matrix.group == 'pf' && 24 || (matrix.group == 'pf-x' || matrix.group == 'pf-x-stale') && 5 || 18 }}
+        timeout-minutes: ${{ matrix.group == 'contracts' && 34 || matrix.group == 'probe' && 20 || matrix.group == 'child' && 35 || matrix.group == 'tool' && 10 || matrix.group == 'store' && 10 || matrix.group == 'pf' && 24 || (matrix.group == 'pf-x' || matrix.group == 'pf-x-stale') && 5 || 18 }}
         run: /usr/bin/sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,ImageOS,ImageVersion,RUNNER_NAME,GITHUB_RUN_ID,GITHUB_SHA /private/var/db/scupper-qual/scupper-mac-qual run --group ${{ matrix.group }} --out /private/var/db/scupper-qual/evidence --disposable-runner
       # Contracts: 41 setup + 34 run + 22 restore + 1 export + 4 checks
       # = 102 minutes within the 103-minute job limit.

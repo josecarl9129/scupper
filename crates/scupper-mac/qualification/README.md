@@ -268,12 +268,14 @@ rows to stdout. Q-PROBE-UTUN-DIRECT also prints each required and measurement
 row to stdout, with only safe scalar observations; full probe rows remain in
 its evidence JSON. Key assignments are redacted before logging.
 
-The child cell reserves 41 minutes setup, 14 run, 10 restore, 1 export and 4
-artifact/check minutes within its 75-minute timeout. Its 13 case minutes plus
+The child cell reserves 41 minutes setup, 35 run, 10 restore, 1 export and 4
+artifact/check minutes within its 110-minute timeout. Its 38 case minutes plus
 case slack and bounded final recovery fit the manifest. Independent recovery
-is armed for 1,800 seconds. The same workflow-ceiling and manifest-budget tests
-cover this group. Native kernel measurements still require reviewed results on
-24H232 and 25G332; cross-compilation alone does not establish them.
+is armed for 3,300 seconds; the child worker has a 1,200-second controller bound.
+The child-mutants cell allows 90 minutes for 17 mutations and the restored
+baseline within a 155-minute job. Both groups remain in the existing matrix.
+Native kernel measurements require macOS 15 and 26 results; cross-compilation
+alone does not establish them.
 The helper-death/both-dead reservation residual is measured by
 Q-PROBE-UTUN-DIRECT (`holder_killed`, `held_after_holder`, `release_after_both`).
 Q-CHILD-D measures child death while the helper remains alive.
@@ -1068,3 +1070,86 @@ without redefining compiler builtins. Apple compiler execution still requires th
 macOS CI job. The portable undo mutant exercises its combinator; the native job
 absence closure has a source guard and requires macOS execution for runtime
 coverage.
+
+
+### Q-UAPI
+
+The existing `child` worker runs these cases after Q-CHILD part 1. The adapter
+opens one path connection per operation, verifies `LOCAL_PEERPID`, rechecks the
+recorded child start and exec version, then writes. There is no connection cache
+or adapter retry. `LOCAL_PEERPID` describes XNU's `last_pid`, rather than exclusive
+ownership; the trusted pinned child is the accepted boundary.
+
+Qualification material is supplied only by `with_uapi_material`, beside
+`with_pins`. Production UAPI calls return `uapi material: no install record before
+5a3`. Neither `Config`, `InstallRecord`, nor the non-secret generation marker
+contains key material. The harness generates ephemeral private and peer bytes
+in memory, clamps the private key, uses a loopback endpoint at an unused port,
+and installs no routes or keepalive traffic.
+
+`uapi-stub.c` is compiled into fixed-mode helpers and staged beside the harness.
+They keep fd 3 open. A qualification-only environment entry selects a counts-file
+path; production `SPAWN_ENV` and `UTUN_ENV` stay fixed. The foreign helper is owned
+by the harness, outside the adapter's child records. Observations contain only
+booleans, counts, timings and allowlisted static labels. Each reply failure records socket closure and an
+elapsed time no greater than the shared deadline plus 300 ms.
+
+| Case | Oracle |
+| --- | --- |
+| Q-UAPI-READ-INPUT | Read one byte then stop reading: error, one byte received, closure, bounded time. |
+| Q-UAPI-FIRST-LINE | Pause after `errno=0` line: error, closure, bounded time. |
+| Q-UAPI-BEFORE-REPLY | Pause before reply: error, closure, bounded time. |
+| Q-UAPI-ERRNO | Terminal `errno=1` is an error; connection closes. |
+| Q-UAPI-MALFORMED | Invalid reply is an error; connection closes. |
+| Q-UAPI-OVERSIZE | Reply reaches the byte cap: error and closure. |
+| Q-UAPI-TRUNCATED | Close after the first errno line: error and closure. |
+| Q-UAPI-NEVER | No reply: error and closure within the deadline. |
+| Q-UAPI-SLOWLORIS | One byte per 400 ms cannot extend the shared deadline. |
+| Q-UAPI-FOREIGN-A | Real wireguard-go readiness fails at a live foreign socket; the socket inode survives and the foreign helper receives zero bytes. Its startup liveness probe is counted. |
+| Q-UAPI-FOREIGN-B | Atomically replace the path after spawn: peer-pid refusal, live held child, zero bytes, closure. |
+| Q-UAPI-STALE | Atomically replace with a stale socket: `uapi:connect` fails with ECONNREFUSED. |
+| Q-UAPI-ROUNDTRIP | Real set/get returns `Some(Uapi(7))`; changed intent on the same child returns `Ok(None)`. |
+| Q-UAPI-GENERATION | Wrong generation fails before connecting. |
+| Q-UAPI-NO-MATERIAL | Configure and read fail before connecting. |
+| Q-UAPI-REEXEC | Same child execs again while retaining its listener: `uapi:child-recheck` rejects the version before writing. |
+| Q-UAPI-MODES | Writable directory and multiply linked socket both fail before connecting. Directory permissions are journaled before mutation and restored only for the recorded vnode. |
+| Q-UAPI-NO-REUSE | Two explicit qualification calls after timeouts produce two separate, closed connections. Engine recovery separately proves a new child generation. |
+| Q-UAPI-ROAMING | A deterministic pinned-format get reply accepts a changed endpoint after handshake/receive activity. No external traffic is needed. |
+| Q-UAPI-SECRET-HYGIENE | Real roundtrip succeeds and no private-key representation reaches the trace. |
+| Q-UAPI-FOREIGN-B-READ | Read against the substituted foreign listener: peer-pid refusal, live child, zero bytes, closure. |
+| Q-UAPI-ERRNO-READ | A get answered with errno 1 returns an error and closes. |
+| Q-UAPI-OVERSIZE-READ | Get reply above 16 KiB returns an error and closes. |
+| Q-UAPI-TRUNCATED-READ | Incomplete get reply returns an error and closes. |
+| Q-UAPI-REEXEC-READ | Read refuses at child version recheck, with zero bytes and closure. |
+
+The pinned f333402 `IpcGetOperation` omits `listen_port` at zero. Readback
+accepts this for intent zero; a nonzero intent requires an explicit equal port.
+ROUNDTRIP records `listen_port_present`. Portable metadata checks separately
+require every directory/socket clause, including owner and file type.
+A measurement failure records only an allowlisted step, never error text.
+
+After writing evidence the worker scans its output tree in-process for the
+private key as lowercase hex, uppercase hex, base64 and raw bytes. A hit fails
+the run. Final `uapi-secret-scan.json` must say `secret_scan=clean`.
+`uapi_artifacts.py` recomputes all verdicts, requires complete unique rows and
+rejects non-scalar evidence. The controller prints one `Q-UAPI-<case> pass|fail`
+summary per case.
+
+The nine additional native mutations run in `child-mutants`:
+
+| Mutation | Required failing case |
+| --- | --- |
+| Omit only the peer-pid comparison | Q-UAPI-FOREIGN-B |
+| Skip child start/version recheck | Q-UAPI-REEXEC |
+| Skip authentication on reads only | Q-UAPI-FOREIGN-B-READ |
+| Accept nonzero errno | Q-UAPI-ERRNO |
+| Complete a truncated reply at EOF | Q-UAPI-TRUNCATED |
+| Retain and reuse a timed-out connection | Q-UAPI-NO-REUSE |
+| Trace the set frame | Q-UAPI-SECRET-HYGIENE |
+| Skip directory/socket metadata checks | Q-UAPI-MODES |
+| Compare the endpoint after a handshake | Q-UAPI-ROAMING |
+
+The campaign requires a contract-violation result from each named case and then
+runs the byte-for-byte restored baseline. A missing observation or environment
+failure cannot kill a mutation. Mutation recovery uses the child group arm ceiling
+(3,300 seconds), covering the 1,200-second worker plus capture and restoration.

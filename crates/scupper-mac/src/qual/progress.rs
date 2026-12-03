@@ -14,7 +14,7 @@ pub(super) fn child_failure(record: &serde_json::Value) -> String {
 }
 
 pub(super) fn line(result: &CaseResult) -> String {
-    if result.case.starts_with("Q-CHILD-") {
+    if result.case.starts_with("Q-CHILD-") || result.case.starts_with("Q-UAPI-") {
         let status = match result.verdict {
             super::Verdict::AssumptionHolds => "pass",
             super::Verdict::ContractViolation => "fail",

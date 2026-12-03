@@ -176,3 +176,77 @@ proptest::proptest! {
         proptest::prop_assert!(e.committed.machine.pending_cleanup.is_empty());
     }
 }
+
+#[test]
+fn uapi_timeout_recovers_stops_sweeps_releases_then_uses_a_new_generation() {
+    let mut e = fresh();
+    e.submit(Request {
+        id: 1,
+        kind: RequestKind::Join,
+    })
+    .unwrap();
+    before_pending(&mut e, Step::ConfigureUapi);
+    let old = e.platform.spawned_children().last().unwrap().clone();
+    e.platform.calls.clear();
+    e.platform.inject(
+        Call::Configure(ConfigKey::Uapi),
+        1,
+        Fault::ToolHang {
+            reaped: true,
+            effect: false,
+        },
+    );
+    // Stop after the timeout has selected recovery, before its cleanup executes.
+    for _ in 0..300 {
+        tick(&mut e);
+        if e.machine.plan().contains(&Step::StopChild) {
+            break;
+        }
+    }
+    assert!(e.machine.plan().contains(&Step::StopChild));
+    assert!(e.machine.plan().contains(&Step::ReleaseUtun));
+    assert!(e.platform.held_utun.is_some());
+    drive(&mut e, 1000);
+    let calls = &e.platform.calls;
+    let configure = calls
+        .iter()
+        .position(|c| *c == Call::Configure(ConfigKey::Uapi))
+        .unwrap();
+    let stop = calls
+        .iter()
+        .position(|c| matches!(c, Call::Kill(..) | Call::KillProcess(..)))
+        .unwrap();
+    let release = calls.iter().position(|c| *c == Call::ReleaseUtun).unwrap();
+    let spawn = calls.iter().position(|c| *c == Call::Spawn).unwrap();
+    assert!(configure < stop && stop < release && release < spawn);
+    let load = calls[configure + 1..stop]
+        .iter()
+        .position(|c| *c == Call::LoadAnchor)
+        .map(|i| i + configure + 1)
+        .unwrap();
+    let load_verify = calls[load + 1..stop]
+        .iter()
+        .position(|c| *c == Call::ReadAnchor)
+        .map(|i| i + load + 1)
+        .unwrap();
+    // VerifyPreTunnel collects the full observation after the load readback.
+    let verify = calls[load_verify + 1..stop]
+        .iter()
+        .position(|c| *c == Call::Collect)
+        .map(|i| i + load_verify + 1)
+        .unwrap();
+    assert!(configure < load && load < load_verify && load_verify < verify);
+    assert!(verify < stop && verify < release);
+
+    // The two complete post-kill process inventories establish the confirmed sweep.
+    assert!(
+        calls[stop + 1..release]
+            .iter()
+            .filter(|c| **c == Call::Processes)
+            .count()
+            >= 2
+    );
+    let new = e.platform.spawned_children().last().unwrap();
+    assert!(new.generation > old.generation);
+    assert_ne!(new.pid, old.pid);
+}

@@ -189,7 +189,8 @@ pub(super) fn worker(out: &Path) -> Result<()> {
     for result in &rows.results {
         save_case(out, result)?;
     }
-    let failed = main.is_err() || rows.values.iter().any(|r| r["status"] != "pass");
+    let uapi_failed = super::uapi::worker(out)?;
+    let failed = uapi_failed || main.is_err() || rows.values.iter().any(|r| r["status"] != "pass");
     write_json(
         out,
         "tool-worker-child.json",

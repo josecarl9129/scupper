@@ -804,6 +804,30 @@ pub fn spawn_launch(
 ) -> Result<Spawned, Errno> {
     spawn_inner(path, launch.argv, launch.env, fds)
 }
+/// Qualification-only counts-file extension for the UAPI stub environment.
+/// Production launches retain their fixed environment.
+///
+/// # Errors
+/// Invalid report path or the same validation and syscall failures as `spawn`.
+#[cfg(feature = "qualification")]
+pub fn qual_spawn_uapi(
+    path: &std::path::Path,
+    argv: &[&str],
+    report: &std::path::Path,
+    fds: &[FdAction<'_>],
+) -> Result<Spawned, Errno> {
+    let report = report
+        .to_str()
+        .filter(|_| report.is_absolute())
+        .ok_or(Errno::INVAL)?;
+    let setting = format!("SCUPPER_UAPI_REPORT={report}");
+    let env: Vec<&str> = UTUN_ENV
+        .iter()
+        .copied()
+        .chain(std::iter::once(setting.as_str()))
+        .collect();
+    spawn_inner(path, argv, &env, fds)
+}
 #[allow(clippy::too_many_lines)] // Keep synchronous spawn ownership and SDK lifetimes together.
 fn spawn_inner(
     path: &std::path::Path,
@@ -1977,4 +2001,263 @@ fn ruleset_ioctl(
         )
     };
     if rc == -1 { Err(last_errno()) } else { Ok(()) }
+}
+
+/// Darwin local socket option level, pinned against the SDK probe.
+pub const SOL_LOCAL: i32 = 0;
+/// Darwin peer last-process option, pinned against the SDK probe.
+pub const LOCAL_PEERPID: i32 = 2;
+/// Darwin `sockaddr_un` path capacity, including the NUL byte.
+pub const UAPI_PATH_CAP: usize = 104;
+const _: () = assert!(size_of::<libc::sockaddr_un>() == UAPI_PATH_CAP + 2);
+
+fn uapi_invalid() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "uapi socket metadata or framing",
+    )
+}
+fn uapi_remaining(deadline: std::time::Duration) -> std::io::Result<std::time::Duration> {
+    deadline
+        .checked_sub(monotonic_raw())
+        .filter(|d| !d.is_zero())
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::TimedOut))
+}
+fn uapi_poll(
+    fd: BorrowedFd<'_>,
+    events: i16,
+    deadline: std::time::Duration,
+) -> std::io::Result<()> {
+    loop {
+        let left = uapi_remaining(deadline)?;
+        let millis = i32::try_from(left.as_millis().saturating_add(1)).unwrap_or(i32::MAX);
+        let mut entry = libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events,
+            revents: 0,
+        };
+        // SAFETY: one initialized pollfd, borrowed live descriptor; poll retains
+        // no pointers. Its timeout is bounded by the remaining monotonic deadline.
+        let rc = unsafe { libc::poll(&raw mut entry, 1, millis) };
+        uapi_remaining(deadline)?;
+        if rc > 0 {
+            if entry.revents & libc::POLLNVAL != 0 {
+                return Err(uapi_invalid());
+            }
+            return Ok(());
+        }
+        if rc < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+}
+/// Check the fixed directory and socket with lstat, then connect nonblocking.
+/// The absolute monotonic deadline is shared with authentication and exchange.
+/// After connect only `SO_ERROR` is queried here; peer authentication is separate.
+///
+/// # Errors
+/// Invalid path/metadata, `connect/SO_ERROR` failure, or deadline expiry.
+pub fn uapi_connect(
+    path: &std::path::Path,
+    deadline: std::time::Duration,
+) -> std::io::Result<OwnedFd> {
+    use super::uapi_metadata::{Metadata, trusted};
+    use std::os::{
+        fd::{AsFd, FromRawFd},
+        unix::{
+            ffi::OsStrExt,
+            fs::{FileTypeExt, MetadataExt},
+        },
+    };
+    uapi_remaining(deadline)?;
+    if path.parent() != Some(std::path::Path::new("/var/run/wireguard")) {
+        return Err(uapi_invalid());
+    }
+    let bytes = path.as_os_str().as_bytes();
+    if bytes.len() >= UAPI_PATH_CAP || bytes.contains(&0) {
+        return Err(uapi_invalid());
+    }
+    let directory = std::fs::symlink_metadata("/var/run/wireguard")?;
+    let socket = std::fs::symlink_metadata(path)?;
+    let metadata = |m: &std::fs::Metadata| Metadata {
+        directory: m.is_dir(),
+        socket: m.file_type().is_socket(),
+        uid: m.uid(),
+        mode: m.mode(),
+        links: m.nlink(),
+    };
+    if !trusted(metadata(&directory), metadata(&socket)) {
+        return Err(uapi_invalid());
+    }
+    // SAFETY: integer-only socket call; successful descriptor is immediately owned.
+    let raw = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    if raw < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: raw is a fresh descriptor, ownership is transferred exactly once.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    // SAFETY: live owned descriptor; F_SETFL takes an integer flag, no pointer.
+    if unsafe { libc::fcntl(raw, libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: live owned descriptor; F_SETFD takes integer flags only.
+    if unsafe { libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let on: i32 = 1;
+    // SAFETY: aligned initialized integer of the supplied length, live fd;
+    // setsockopt copies it synchronously and retains no pointer.
+    if unsafe {
+        libc::setsockopt(
+            raw,
+            libc::SOL_SOCKET,
+            libc::SO_NOSIGPIPE,
+            (&raw const on).cast(),
+            4,
+        )
+    } < 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut address = libc::sockaddr_un {
+        sun_len: u8::try_from(size_of::<libc::sockaddr_un>()).map_err(|_| uapi_invalid())?,
+        sun_family: u8::try_from(libc::AF_UNIX).map_err(|_| uapi_invalid())?,
+        sun_path: [0; UAPI_PATH_CAP],
+    };
+    for (to, from) in address.sun_path.iter_mut().zip(bytes) {
+        *to = from.cast_signed();
+    }
+    // SAFETY: initialized sockaddr_un with terminated bounded path and exact
+    // SDK length, borrowed live fd. connect does not retain the address pointer.
+    let rc = unsafe { libc::connect(raw, (&raw const address).cast(), u32::from(address.sun_len)) };
+    if rc < 0 {
+        let error = std::io::Error::last_os_error();
+        if !matches!(
+            error.raw_os_error(),
+            Some(libc::EINPROGRESS | libc::EINTR | libc::EWOULDBLOCK)
+        ) {
+            return Err(error);
+        }
+    }
+    uapi_poll(fd.as_fd(), libc::POLLOUT, deadline)?;
+    let mut error: i32 = 0;
+    let mut length: libc::socklen_t = 4;
+    // SAFETY: live fd, aligned initialized integer and length. Successful output
+    // is used only after verifying the returned integer size.
+    if unsafe {
+        libc::getsockopt(
+            raw,
+            libc::SOL_SOCKET,
+            libc::SO_ERROR,
+            (&raw mut error).cast(),
+            &raw mut length,
+        )
+    } < 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    if length != 4 {
+        return Err(uapi_invalid());
+    }
+    if error != 0 {
+        return Err(std::io::Error::from_raw_os_error(error));
+    }
+    uapi_remaining(deadline)?;
+    Ok(fd)
+}
+/// Read the peer's last process id. This does not establish exclusive ownership.
+///
+/// # Errors
+/// getsockopt failure, wrong reply length, or invalid pid.
+pub fn local_peerpid(fd: BorrowedFd<'_>) -> std::io::Result<libc::pid_t> {
+    let mut pid: libc::pid_t = 0;
+    let mut length: libc::socklen_t = 4;
+    // SAFETY: fd remains borrowed and live; initialized aligned pid and length
+    // are writable for their exact sizes. No pointer survives this call.
+    if unsafe {
+        libc::getsockopt(
+            fd.as_raw_fd(),
+            SOL_LOCAL,
+            LOCAL_PEERPID,
+            (&raw mut pid).cast(),
+            &raw mut length,
+        )
+    } < 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    if length != 4 || pid <= 0 {
+        return Err(uapi_invalid());
+    }
+    Ok(pid)
+}
+/// Write a bounded request using the one absolute monotonic deadline.
+///
+/// # Errors
+/// Request cap, timeout, write-zero, or socket I/O failure.
+pub fn uapi_write_all(
+    fd: BorrowedFd<'_>,
+    mut bytes: &[u8],
+    deadline: std::time::Duration,
+) -> std::io::Result<()> {
+    if bytes.len() >= 16 * 1024 {
+        return Err(uapi_invalid());
+    }
+    while !bytes.is_empty() {
+        uapi_poll(fd, libc::POLLOUT, deadline)?;
+        match rustix::io::write(fd, bytes) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(Errno::INTR | Errno::AGAIN) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    uapi_remaining(deadline)?;
+    Ok(())
+}
+/// Read through a blank line into zeroized storage. Reaching the cap is an error.
+///
+/// # Errors
+/// Timeout, EOF before framing, cap, or socket I/O failure.
+pub fn uapi_read_until_blank_line(
+    fd: BorrowedFd<'_>,
+    cap: usize,
+    deadline: std::time::Duration,
+) -> std::io::Result<zeroize::Zeroizing<Vec<u8>>> {
+    if cap == 0 || cap > 16 * 1024 {
+        return Err(uapi_invalid());
+    }
+    let mut bytes = zeroize::Zeroizing::new(vec![0; cap]);
+    let mut used = 0;
+    loop {
+        uapi_poll(fd, libc::POLLIN, deadline)?;
+        match rustix::io::read(fd, &mut bytes[used..]) {
+            Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => used += n,
+            Err(Errno::INTR | Errno::AGAIN) => continue,
+            Err(error) => return Err(error.into()),
+        }
+        uapi_remaining(deadline)?;
+        if used >= cap {
+            return Err(uapi_invalid());
+        }
+        if bytes[..used].windows(2).any(|pair| pair == b"\n\n") {
+            bytes.truncate(used);
+            return Ok(bytes);
+        }
+    }
+}
+
+/// Generate ephemeral qualification key bytes without rendering them.
+#[cfg(feature = "qualification")]
+#[must_use]
+pub fn qual_uapi_key() -> zeroize::Zeroizing<[u8; 32]> {
+    let mut bytes = zeroize::Zeroizing::new([0; 32]);
+    // SAFETY: the owned initialized 32-byte buffer is writable for exactly its
+    // length, remains live through the synchronous call, and no pointer escapes.
+    unsafe { libc::arc4random_buf(bytes.as_mut_ptr().cast(), bytes.len()) };
+    bytes
 }

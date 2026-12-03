@@ -8,7 +8,7 @@ use std::{
     collections::BTreeMap,
     fs,
     io::Write,
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     thread,
     time::{Duration, Instant},
@@ -638,6 +638,17 @@ fn complete_from_inventory(
     Ok(())
 }
 
+fn uapi_mode_restored(entry: &Entry) -> bool {
+    match fs::symlink_metadata(&entry.path) {
+        Ok(m) => {
+            m.is_dir()
+                && m.uid() == 0
+                && entry.uapi_directory_mode(m.dev(), m.ino()) == Some(m.mode() & 0o7777)
+        }
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 pub(super) fn complete_from_snapshot(
     out: &Path,
     post: &Snapshot,
@@ -716,6 +727,7 @@ pub(super) fn complete_from_snapshot(
             | "r7-child-created"
             | "r7-child-dir-intent"
             | "r7-child-dir-created" => super::super::child_stage::absent(Path::new(&entry.path))?,
+            "uapi-directory-mode" => uapi_mode_restored(&entry),
             "r4-wireguard-created" => fs::symlink_metadata(&entry.path)
                 .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
             "r4-wireguard-sockets" => {
@@ -1398,6 +1410,7 @@ pub(super) fn recheck_foreign_tokens(out: &Path, deadline: Instant) -> Result<()
             path: String::new(),
             dev: 0,
             ino: 0,
+            mode: 0,
         });
     }
     let tokens = live_tokens(out, deadline)?;

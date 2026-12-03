@@ -16,6 +16,8 @@ import time
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / "crates/scupper-darwin/src/sys.rs"
 NATIVE = ROOT / "crates/scupper-mac/src/native/mod.rs"
+UAPI_NATIVE = ROOT / "crates/scupper-mac/src/native/uapi.rs"
+UAPI_CODEC = ROOT / "crates/scupper-mac/src/decode/uapi.rs"
 STAGE = Path("/private/var/db/scupper-qual")
 LOGS = ROOT / "qual-out/r4-native-mutations"
 ENV = dict(os.environ, CARGO_BUILD_JOBS="2", RUST_TEST_THREADS="2")
@@ -46,8 +48,50 @@ CHILD_MUTANTS = [
      "            if ready || child.pid > 1 {", "Q-CHILD-STALE"),
     ("listener-any-path", NATIVE, ".is_some_and(|p| p == expected)",
      ".is_some_and(|p| p == expected || !p.as_os_str().is_empty())", "Q-CHILD-WRONG-PATH"),
+    ('uapi-no-peerpid', UAPI_NATIVE, 'if u32::try_from(peer).ok() != Some(held.pid) {',
+     'if false && u32::try_from(peer).ok() != Some(held.pid) {', 'Q-UAPI-FOREIGN-B'),
+    ('uapi-no-recheck', UAPI_NATIVE, '        child_process(child)?;\n        if Some(child_version(held.pid)?) != held.version {',
+     '        if false { child_process(child)?; }\n        if false && Some(child_version(held.pid)?) != held.version {', 'Q-UAPI-REEXEC'),
+    ('uapi-nonzero-success', UAPI_NATIVE, 'if errno != 0 {',
+     'if false && errno != 0 {', 'Q-UAPI-ERRNO'),
+    ('uapi-truncated-success', SOURCE, '            Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),',
+     "            Ok(0) => { bytes[used] = b'\\n'; used += 1; bytes.truncate(used); return Ok(bytes); },", 'Q-UAPI-TRUNCATED'),
+    ('uapi-reuse-timeout', UAPI_NATIVE, '        let fd = self.uapi_open(Some(*generation), deadline)?;\n        let request = uapi::render_set(material);\n        self.trace_call("uapi:write");\n        scupper_darwin::uapi_write_all(fd.as_fd(), &request, Duration::from_secs(deadline.0))\n            .map_err(io_error)?;\n        let reply = scupper_darwin::uapi_read_until_blank_line(\n            fd.as_fd(),\n            uapi::ERRNO_CAP,\n            Duration::from_secs(deadline.0),\n        )\n        .map_err(io_error)?;\n',
+     '        thread_local! { static UAPI_REUSE: std::cell::RefCell<Option<OwnedFd>> = const { std::cell::RefCell::new(None) }; }\n        let fd = if let Some(old) = UAPI_REUSE.with(|slot| slot.borrow_mut().take()) { old } else { self.uapi_open(Some(*generation), deadline)? };\n        let request = uapi::render_set(material);\n        self.trace_call("uapi:write");\n        scupper_darwin::uapi_write_all(fd.as_fd(), &request, Duration::from_secs(deadline.0))\n            .map_err(io_error)?;\n        let reply = match scupper_darwin::uapi_read_until_blank_line(\n            fd.as_fd(),\n            uapi::ERRNO_CAP,\n            Duration::from_secs(deadline.0),\n        )\n        { Ok(reply) => reply, Err(error) => {\n            if error.kind() == std::io::ErrorKind::TimedOut { UAPI_REUSE.with(|slot| *slot.borrow_mut() = Some(fd)); }\n            return Err(io_error(error));\n        }};\n', 'Q-UAPI-NO-REUSE'),
+    ('uapi-trace-frame', UAPI_NATIVE, '        self.trace_call("uapi:write");',
+     '        self.trace_call(std::str::from_utf8(&request).unwrap_or(""));', 'Q-UAPI-SECRET-HYGIENE'),
+    ('uapi-unchecked-modes', SOURCE,
+     'if !trusted(metadata(&directory), metadata(&socket)) {',
+     'if false && !trusted(metadata(&directory), metadata(&socket)) {', 'Q-UAPI-MODES'),
+    ('uapi-read-no-auth', UAPI_NATIVE, '        let fd = self.uapi_open(None, deadline)?;',
+     '        let held = self.utun.as_ref().ok_or(SysError::Unknown)?;\n        let path = Path::new("/var/run/wireguard").join(format!("{}.sock", held.handle.name()));\n        let fd = scupper_darwin::uapi_connect(&path, Duration::from_secs(deadline.0)).map_err(io_error)?;',
+     'Q-UAPI-FOREIGN-B-READ'),
+    ('uapi-ignore-roaming', UAPI_CODEC, '((peer.handshake != 0 || peer.rx != 0) || peer.endpoint == Some(material.endpoint))',
+     '(peer.endpoint == Some(material.endpoint))', 'Q-UAPI-ROAMING'),
+
 ]
 
+
+
+def uapi_killed(name, raw):
+    if raw.get("measurement_error") is True:
+        return False
+    if name in ("uapi-no-peerpid", "uapi-read-no-auth"):
+        return (raw["bytes"] > 0 and raw["closed"] == 1
+                and raw["child_alive_before"] is True and raw["child_alive_after"] is True)
+    if name == "uapi-no-recheck":
+        return raw["executions"] == 1 and raw["bytes"] > 0 and raw["refused"] is False
+    if name in ("uapi-nonzero-success", "uapi-truncated-success"):
+        return raw["refused"] is False and raw["closed"] == 1 and raw["bytes"] > 0
+    if name == "uapi-reuse-timeout":
+        return raw["connections"] == 1 and raw["closed"] == 0 and raw["refused"] is True
+    if name == "uapi-trace-frame":
+        return raw["trace_clean"] is False and raw["matched"] is True and raw["differs"] is True
+    if name == "uapi-unchecked-modes":
+        return raw["connections"] > 0 and raw["bytes"] > 0
+    if name == "uapi-ignore-roaming":
+        return raw["matched"] is False
+    return False
 
 
 def command(args, *, check=True):
@@ -63,6 +107,15 @@ def parse_worker_record(name, failure, diagnostics):
     assert failure.returncode == 0 and failure.stdout.strip(), (
         f"{name}: worker record missing, empty or unreadable; {diagnostics}")
     return json.loads(failure.stdout)
+
+
+def mutation_arm_seconds(child):
+    # Match the guard's group ceiling, which covers run, capture and restore.
+    source = (ROOT / "crates/scupper-mac/src/qual/guard.rs").read_text()
+    import re
+    ceiling = re.search(r'"child" => (\d+) \* 60,', source)
+    assert ceiling is not None, "child arm ceiling missing"
+    return int(ceiling[1]) * 60 if child else 600
 
 
 def experiment(name, expected, *, child=False):
@@ -81,7 +134,7 @@ def experiment(name, expected, *, child=False):
     executed = []
     # Helper provenance comes from the top-level built-binaries manifest covering
     # qual-out; these experiment manifests additionally prove each installed copy.
-    for binary in [ROOT / "target/debug/scupper-mac-qual", ROOT / "qual-out/abi-probe", ROOT / "qual-out/tool-child", ROOT / "qual-out/wireguard-go", *sorted((ROOT / "qual-out").glob("child-*"))]:
+    for binary in [Path(ENV.get("CARGO_TARGET_DIR", str(ROOT / "target"))) / "debug/scupper-mac-qual", ROOT / "qual-out/abi-probe", ROOT / "qual-out/tool-child", ROOT / "qual-out/wireguard-go", *sorted((ROOT / "qual-out").glob("child-*")), *sorted((ROOT / "qual-out").glob("uapi-*"))]:
         digest = hashlib.sha256(binary.read_bytes()).hexdigest()
         built.append(f"{digest}  {binary.name}\n")
         (manifests / "built-binaries-sha256.txt").write_text("".join(built))
@@ -96,13 +149,13 @@ def experiment(name, expected, *, child=False):
     args = ["--out", str(out), "--disposable-runner"]
     try:
         privileged([executable, "preflight", *args])
-        privileged([executable, "arm", "--after", "600", *args])
+        privileged([executable, "arm", "--group", "child" if child else "tool", "--after", str(mutation_arm_seconds(child)), *args])
         mode = "child" if child else "tools"
         action = ["run", "--group", "child"] if child else ["r4-tools"]
         result = privileged([executable, *action, *args], check=False)
         if child:
             for line in result.stdout.splitlines():
-                if line.startswith("Q-CHILD-"):
+                if line.startswith(("Q-CHILD-", "Q-UAPI-")):
                     print(line, flush=True)
         stderr = privileged(["/bin/cat", str(out / f"tool-worker-{mode}.stderr.log")], check=False)
         failure = privileged(["/bin/cat", str(out / f"tool-worker-{mode}.json")], check=False)
@@ -121,6 +174,12 @@ def experiment(name, expected, *, child=False):
                 case = json.loads(observed.stdout)
                 assert result.returncode != 0 and case["verdict"] == "contract_violation", (name, record, case)
                 (LOGS / f"{name}-case.json").write_text(observed.stdout)
+                if name.startswith("uapi-"):
+                    observations = privileged(["/bin/cat", str(out / "uapi-rows.json")])
+                    rows = json.loads(observations.stdout)
+                    row = next(row for row in rows if row["id"] == expected)
+                    assert row["status"] == "fail" and uapi_killed(name, row["raw"]), (name, row)
+                    (LOGS / f"{name}-observations.json").write_text(json.dumps(row) + "\n")
             else:
                 assert result.returncode != 0 and expected in record.get("error", ""), (name, result.stderr, record)
             if name == "omit-cloexec-default":
@@ -156,7 +215,7 @@ if __name__ == "__main__":
     group = parser.parse_args().group
     LOGS = ROOT / f"qual-out/r4-native-{group}-mutations"
     LOGS.mkdir(parents=True, exist_ok=True)
-    originals = {path: path.read_bytes() for path in [SOURCE, NATIVE]}
+    originals = {path: path.read_bytes() for path in [SOURCE, NATIVE, UAPI_NATIVE, UAPI_CODEC]}
     try:
         for name, path, before, after, expected in (CHILD_MUTANTS if group == "child" else MUTANTS):
             source = originals[path].decode()

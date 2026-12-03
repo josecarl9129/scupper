@@ -349,12 +349,187 @@
     {
       "id": "Q-CHILD-NATIVE-MUTANTS",
       "group": "child-mutants",
-      "minimum_iterations": 9,
-      "budget_minutes": 40,
+      "minimum_iterations": 18,
+      "budget_minutes": 90,
       "supported_assumptions": []
     },
     {
       "id": "Q-CHILD-WRONG-PATH",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-READ-INPUT",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-FIRST-LINE",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-BEFORE-REPLY",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-ERRNO",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-MALFORMED",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-OVERSIZE",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-TRUNCATED",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-NEVER",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-SLOWLORIS",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-FOREIGN-A",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-FOREIGN-B",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-STALE",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-ROUNDTRIP",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-GENERATION",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-NO-MATERIAL",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-REEXEC",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-MODES",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-NO-REUSE",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-ROAMING",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-SECRET-HYGIENE",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-FOREIGN-B-READ",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-ERRNO-READ",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-OVERSIZE-READ",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-TRUNCATED-READ",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-UAPI-REEXEC-READ",
       "group": "child",
       "minimum_iterations": 1,
       "budget_minutes": 1,
@@ -379,11 +554,11 @@
       "overhead_minutes": 57
     },
     "child": {
-      "cell_budget_minutes": 75,
+      "cell_budget_minutes": 110,
       "overhead_minutes": 57
     },
     "child-mutants": {
-      "cell_budget_minutes": 100,
+      "cell_budget_minutes": 155,
       "overhead_minutes": 52
     }
   }

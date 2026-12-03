@@ -1606,20 +1606,21 @@ exit 1
     def test_child_matrix_and_native_mutation_anchors(self):
         manifest = json.loads((REPO / "crates/scupper-mac/qualification/manifest.json").read_text())
         from child_artifacts import REQUIRED
-        cases = [case for case in manifest["cases"] if case["group"] == "child"]
+        from uapi_artifacts import REQUIRED as UAPI_REQUIRED
+        cases = [case for case in manifest["cases"] if case["group"] == "child" and case["id"].startswith("Q-CHILD-")]
         self.assertEqual({case["id"] for case in cases}, set(REQUIRED))
         self.assertEqual(sum(case["budget_minutes"] for case in cases), 13)
         path = REPO / "crates/scupper-mac/tests/r4_native_mutations.py"
         tree = ast.parse(path.read_text())
-        namespace = {"NATIVE": REPO / "crates/scupper-mac/src/native/mod.rs", "SOURCE": REPO / "crates/scupper-darwin/src/sys.rs"}
+        namespace = {"NATIVE": REPO / "crates/scupper-mac/src/native/mod.rs", "SOURCE": REPO / "crates/scupper-darwin/src/sys.rs", "UAPI_NATIVE": REPO / "crates/scupper-mac/src/native/uapi.rs", "UAPI_CODEC": REPO / "crates/scupper-mac/src/decode/uapi.rs"}
         node = next(node for node in tree.body if isinstance(node, ast.Assign)
                     and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "CHILD_MUTANTS")
         mutants = eval(compile(ast.Expression(node.value), str(path), "eval"), namespace)
-        self.assertEqual(len(mutants), 8)
+        self.assertEqual(len(mutants), 17)
         for name, source, before, after, case in mutants:
             self.assertEqual(source.read_text().count(before), 1, name)
             self.assertNotEqual(before, after)
-            self.assertIn(case, REQUIRED)
+            self.assertIn(case, (*REQUIRED, *UAPI_REQUIRED))
         native = namespace["NATIVE"].read_text()
         self.assertNotIn("corroborating_socket", native)
         self.assertNotIn("utun_crosscheck", native)
@@ -1704,10 +1705,10 @@ exit 1
         source = path.read_text()
         tree = ast.parse(source)
         namespace = {"SOURCE": REPO / "crates/scupper-darwin/src/sys.rs",
-                     "NATIVE": REPO / "crates/scupper-mac/src/native/mod.rs"}
+                     "NATIVE": REPO / "crates/scupper-mac/src/native/mod.rs", "UAPI_NATIVE": REPO / "crates/scupper-mac/src/native/uapi.rs", "UAPI_CODEC": REPO / "crates/scupper-mac/src/decode/uapi.rs"}
         manifest = json.loads((REPO / "crates/scupper-mac/qualification/manifest.json").read_text())
         for name, case, group, budget in [("MUTANTS", "Q-TOOL-NATIVE-MUTANTS", "tool", 18),
-                                           ("CHILD_MUTANTS", "Q-CHILD-NATIVE-MUTANTS", "child", 40)]:
+                                           ("CHILD_MUTANTS", "Q-CHILD-NATIVE-MUTANTS", "child", 90)]:
             node = next(n for n in tree.body if isinstance(n, ast.Assign)
                         and isinstance(n.targets[0], ast.Name) and n.targets[0].id == name)
             experiments = eval(compile(ast.Expression(node.value), str(path), "eval"), namespace)
@@ -1969,7 +1970,7 @@ exit 1
             "base-churn-sha256.txt": ["base-churn"],
             "base-image-sha256.txt": ["base-image-a", "base-image-b"],
             "wireguard-sha256.txt": ["wireguard-go"],
-            "tool-sha256.txt": ["tool-child", "tool-child-x86_64", "child-independent", "child-empty", "child-churn", "child-stale", "child-wrong-path"],
+            "tool-sha256.txt": ["tool-child", "tool-child-x86_64", "child-independent", "child-empty", "child-churn", "child-stale", "child-wrong-path"] + ["uapi-" + mode for mode in ("read-input", "first-line", "before-reply", "errno", "malformed", "oversize", "truncated", "never", "slowloris", "reexec")],
             "built-capability-sha256.txt": ["probe-" + path.stem for path in
                 sorted((REPO / "crates/scupper-mac/qualification/probes").glob("*.c"))],
         }

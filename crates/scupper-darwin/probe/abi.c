@@ -9,6 +9,11 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+_Static_assert(SOL_LOCAL == 0, "local level");
+_Static_assert(LOCAL_PEERPID == 2, "peer pid option");
+_Static_assert(sizeof(((struct sockaddr_un *)0)->sun_path) == 104, "unix path capacity");
 #include <sys/proc.h>
 #include <sys/sysctl.h>
 #include <sys/kern_control.h>
@@ -125,6 +130,7 @@ int main(int argc, char **argv) {
     FIELD(socket_fdinfo, pfi); NEXT_FIELD(socket_fdinfo, psi); NEXT_FIELD(socket_fdinfo, psi.soi_so); NEXT_FIELD(socket_fdinfo, psi.soi_kind); NEXT_FIELD(socket_fdinfo, psi.soi_type); NEXT_FIELD(socket_fdinfo, psi.soi_family); NEXT_FIELD(socket_fdinfo, psi.soi_options); NEXT_FIELD(socket_fdinfo, psi.soi_proto.pri_un.unsi_addr); NEXT_FIELD(socket_fdinfo, psi.soi_proto.pri_un.unsi_addr.ua_sun.sun_path); NEXT_FIELD(socket_fdinfo, psi.soi_proto.pri_kern_ctl); NEXT_FIELD(socket_fdinfo, psi.soi_proto.pri_kern_ctl.kcsi_unit); NEXT_FIELD(socket_fdinfo, psi.soi_proto.pri_kern_ctl.kcsi_name); END();
     printf(",\"SOCKINFO_KERN_CTL\":%d", SOCKINFO_KERN_CTL);
     printf(",\"SOCKINFO_UN\":%d,\"PROX_FDTYPE_SOCKET\":%d,\"SO_ACCEPTCONN\":%d,\"UNIX_PATH_LEN\":%zu", SOCKINFO_UN, PROX_FDTYPE_SOCKET, SO_ACCEPTCONN, sizeof(((struct sockaddr_un *)0)->sun_path));
+    printf(",\"SOL_LOCAL\":%d,\"LOCAL_PEERPID\":%d", SOL_LOCAL, LOCAL_PEERPID);
     printf(","); BEGIN(ctl_info);
     FIELD(ctl_info, ctl_id); NEXT_FIELD(ctl_info, ctl_name); END();
     printf(","); BEGIN(sockaddr_ctl);

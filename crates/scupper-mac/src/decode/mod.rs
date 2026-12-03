@@ -38,3 +38,5 @@ pub(crate) mod pfcapture;
 
 #[cfg(any(test, feature = "qualification"))]
 pub(crate) mod qualification_trace;
+
+pub mod uapi;

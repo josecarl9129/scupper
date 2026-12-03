@@ -18,6 +18,20 @@ pub(super) struct Entry {
     pub dev: u64,
     #[serde(default)]
     pub ino: u64,
+    #[serde(default)]
+    pub mode: u32,
+}
+
+impl Entry {
+    pub(super) fn uapi_directory_mode(&self, dev: u64, ino: u64) -> Option<u32> {
+        (self.kind == "uapi-directory-mode"
+            && self.path == "/private/var/run/wireguard"
+            && self.dev == dev
+            && self.ino == ino
+            && self.mode <= 0o7777
+            && self.mode & 0o022 == 0)
+            .then_some(self.mode)
+    }
 }
 
 // A partial final append cannot grant a child permission to mutate. The writer
@@ -389,5 +403,22 @@ mod child_identity_tests {
         )
         .unwrap();
         assert_eq!((entries[0].dev, entries[0].ino), (5, 7));
+    }
+}
+
+#[cfg(test)]
+mod uapi_tests {
+    #[test]
+    fn directory_mode_restore_requires_fixed_path_and_recorded_vnode() {
+        let mut entries = super::committed("{\"kind\":\"uapi-directory-mode\",\"path\":\"/private/var/run/wireguard\",\"dev\":1,\"ino\":2,\"mode\":493}\n").unwrap();
+        let entry = &mut entries[0];
+        assert_eq!(entry.uapi_directory_mode(1, 2), Some(0o755));
+        assert_eq!(entry.uapi_directory_mode(1, 3), None);
+        assert_eq!(entry.uapi_directory_mode(2, 2), None);
+        entry.mode = 0o777;
+        assert_eq!(entry.uapi_directory_mode(1, 2), None);
+        entry.mode = 0o755;
+        entry.path.push_str("/other");
+        assert_eq!(entry.uapi_directory_mode(1, 2), None);
     }
 }

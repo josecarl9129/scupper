@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from direct_artifacts import validate_direct
 from child_artifacts import REQUIRED as CHILD_CASES, validate_child
+from uapi_artifacts import REQUIRED as UAPI_CASES, validate_uapi
 from desc_artifacts import validate_desc_rows, validate_hidden_rows
 from flush_artifacts import validate_flush_outcomes
 from ruleset_artifacts import validate_ruleset_abi
@@ -251,6 +252,15 @@ else:
                            {case: json.loads((root / (case + ".json")).read_text()) for case in CHILD_CASES})
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             identity_errors.append(f"Q-CHILD: invalid child evidence: {error}")
+
+    if list(root.glob("Q-UAPI-*.json")) or (root / "uapi-rows.json").exists() or (root / "child-rows.json").exists():
+        try:
+            if json.loads((root / "uapi-secret-scan.json").read_text()) != {"secret_scan": "clean"}:
+                raise ValueError("UAPI output secret scan not clean")
+            validate_uapi(json.loads((root / "uapi-rows.json").read_text()),
+                          {case: json.loads((root / (case + ".json")).read_text()) for case in UAPI_CASES})
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            identity_errors.append(f"Q-UAPI: invalid UAPI evidence: {error}")
 
     direct_case = root / "Q-PROBE-UTUN-DIRECT.json"
     if direct_case.exists():

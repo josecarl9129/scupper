@@ -2,6 +2,7 @@
 //! install-record writer and production process identity are qualified.
 mod pf;
 pub mod tool;
+mod uapi;
 #[cfg(feature = "qualification")]
 use crate::platform::Tool;
 use crate::platform::runtime::{
@@ -41,10 +42,14 @@ pub(crate) const PRODUCTION_CONTROL: &str = "/private/var/db/scupper/run/scupper
 
 const UNIMPLEMENTED: SysError = SysError::Failed("native: not implemented");
 
+#[cfg(feature = "qualification")]
+type UapiSpawnHook = Box<dyn FnOnce(&str) -> Result<(), SysError> + Send>;
+
 struct HeldUtun {
     handle: scupper_darwin::UtunHandle,
     pid: u32,
     version: Option<image::Identifier>,
+    generation: u64,
 }
 
 /// Fixed native filesystem namespace; future methods derive their paths here.
@@ -116,6 +121,11 @@ pub struct NativePlatform {
     control: Option<UnixListener>,
     records: Records<scupper_darwin::Spawned>,
     utun: Option<HeldUtun>,
+    uapi_material: Option<crate::decode::uapi::UapiMaterial>,
+    #[cfg(feature = "qualification")]
+    uapi_spawn_hook: Option<UapiSpawnHook>,
+    #[cfg(feature = "qualification")]
+    uapi_report: Option<PathBuf>,
     #[cfg(feature = "qualification")]
     utun_so_override: Option<u64>,
     pins: Vec<TrustedExecutable>,
@@ -169,6 +179,11 @@ impl NativePlatform {
             control: None,
             records: Records::default(),
             utun: None,
+            uapi_material: None,
+            #[cfg(feature = "qualification")]
+            uapi_spawn_hook: None,
+            #[cfg(feature = "qualification")]
+            uapi_report: None,
             #[cfg(feature = "qualification")]
             utun_so_override: None,
             pins: Vec::new(),
@@ -232,6 +247,30 @@ impl NativePlatform {
     pub fn with_pins(mut self, pins: Vec<TrustedExecutable>, child: PathBuf) -> Self {
         self.pins = pins;
         self.child_pin = child;
+        self
+    }
+    /// Supply qualification-only material; production has no material source.
+    #[cfg(feature = "qualification")]
+    #[must_use]
+    pub fn with_uapi_material(mut self, material: crate::decode::uapi::UapiMaterial) -> Self {
+        self.uapi_material = Some(material);
+        self
+    }
+    /// Select the counts-only observation file for the qualification UAPI stub.
+    #[cfg(feature = "qualification")]
+    #[must_use]
+    pub fn with_uapi_report(mut self, path: &Path) -> Self {
+        self.uapi_report = Some(path.to_owned());
+        self
+    }
+    /// Arrange a live startup collision at the newly allocated qualification name.
+    #[cfg(feature = "qualification")]
+    #[must_use]
+    pub fn with_uapi_spawn_hook(
+        mut self,
+        hook: impl FnOnce(&str) -> Result<(), SysError> + Send + 'static,
+    ) -> Self {
+        self.uapi_spawn_hook = Some(Box::new(hook));
         self
     }
     /// Select the fault for the next storage write call only.
@@ -1285,6 +1324,10 @@ impl Platform for NativePlatform {
         // handle is unshared and RAII closes it on every failure.
         let utun =
             scupper_darwin::utun_create().map_err(|_| SysError::Failed("native: utun create"))?;
+        #[cfg(feature = "qualification")]
+        if let Some(hook) = self.uapi_spawn_hook.take() {
+            hook(utun.name())?;
+        }
         let pin = self.child_pin.clone();
         self.check_pin(&pin, deadline).map_err(child_pin_error)?;
         let before = self.executable_id(&pin, deadline).ok();
@@ -1319,8 +1362,15 @@ impl Platform for NativePlatform {
             argv: &argv,
             env: &scupper_darwin::UTUN_ENV,
         };
-        let child = scupper_darwin::spawn_launch(&pin, &launch, &actions)
-            .map_err(|_| SysError::Failed("native: child spawn"))?;
+        #[cfg(feature = "qualification")]
+        let child = if let Some(report) = self.uapi_report.as_deref() {
+            scupper_darwin::qual_spawn_uapi(&pin, &argv, report, &actions)
+        } else {
+            scupper_darwin::spawn_launch(&pin, &launch, &actions)
+        };
+        #[cfg(not(feature = "qualification"))]
+        let child = scupper_darwin::spawn_launch(&pin, &launch, &actions);
+        let child = child.map_err(|_| SysError::Failed("native: child spawn"))?;
         let pid = child.pid();
         // No fallible observation or blocking step may precede ownership of both
         // the child and the helper's reservation after a successful spawn.
@@ -1343,29 +1393,34 @@ impl Platform for NativePlatform {
             handle: utun,
             pid,
             version: None,
+            generation: generation.value(),
         });
         self.finish_spawn(index, before, &pin, deadline)
     }
 
     fn configure(
         &mut self,
-        _key: ConfigKey,
-        _value: &Setting,
-        _deadline: Deadline,
+        key: ConfigKey,
+        value: &Setting,
+        deadline: Deadline,
     ) -> Result<(), SysError> {
         self.trace_call("configure");
-        {
+        if key == ConfigKey::Uapi {
+            self.uapi_configure(value, deadline)
+        } else {
             self.trace_call("failed:configure:native: not implemented");
             Err(UNIMPLEMENTED)
         }
     }
     fn read_config(
         &mut self,
-        _key: ConfigKey,
-        _deadline: Deadline,
+        key: ConfigKey,
+        deadline: Deadline,
     ) -> Result<Option<Setting>, SysError> {
         self.trace_call("read_config");
-        {
+        if key == ConfigKey::Uapi {
+            self.uapi_read(deadline)
+        } else {
             self.trace_call("failed:read_config:native: not implemented");
             Err(UNIMPLEMENTED)
         }

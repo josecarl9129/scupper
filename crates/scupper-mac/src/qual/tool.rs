@@ -162,6 +162,12 @@ pub(super) fn check_socket_layout(out: &Path) -> Result<()> {
         layout["CTLIOCGINFO"].as_u64() == Some(u64::from(scupper_darwin::CTLIOCGINFO)),
         "CTLIOCGINFO mismatch",
     )?;
+    ensure(
+        layout["SOL_LOCAL"].as_i64() == Some(i64::from(scupper_darwin::SOL_LOCAL))
+            && layout["LOCAL_PEERPID"].as_i64() == Some(i64::from(scupper_darwin::LOCAL_PEERPID))
+            && layout["UNIX_PATH_LEN"].as_u64() == Some(scupper_darwin::UAPI_PATH_CAP as u64),
+        "UAPI SDK constants mismatch",
+    )?;
     write_json(out, "tool-abi.json", &layout)?;
     Ok(())
 }
@@ -1115,7 +1121,7 @@ pub(super) fn launch_job(out: &Path, mode: &str, keep_alive: bool) -> Result<(St
         + Duration::from_secs(match mode {
             "pf" => 23 * 60,
             "contracts" => 33 * 60,
-            "child" => 6 * 60,
+            "child" => super::super::jobs::CHILD_WORKER_SECONDS,
             "pf-x" | "pf-x-stale" => 5 * 60,
             _ => 45,
         });
@@ -1370,6 +1376,31 @@ pub(super) fn restore(
     failures: &mut Vec<String>,
 ) {
     restore_jobs(out, entries, deadline, actions, failures);
+    for entry in entries.iter().filter(|e| e.kind == "uapi-directory-mode") {
+        let restored = (|| -> Result<()> {
+            ensure(
+                entry.path == "/private/var/run/wireguard",
+                "invalid UAPI directory scope",
+            )?;
+            let metadata = match fs::symlink_metadata(&entry.path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(e.into()),
+            };
+            ensure(
+                metadata.is_dir() && metadata.uid() == 0,
+                "UAPI directory identity changed",
+            )?;
+            let mode = entry
+                .uapi_directory_mode(metadata.dev(), metadata.ino())
+                .ok_or("UAPI directory vnode changed")?;
+            fs::set_permissions(&entry.path, fs::Permissions::from_mode(mode))?;
+            Ok(())
+        })();
+        if let Err(error) = restored {
+            failures.push(format!("UAPI mode restore: {error}"));
+        }
+    }
     for entry in entries.iter().filter(|e| {
         matches!(
             e.kind.as_str(),

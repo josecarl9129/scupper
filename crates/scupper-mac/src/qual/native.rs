@@ -57,6 +57,8 @@ mod ruleset_abi;
 mod store;
 #[path = "tool.rs"]
 mod tool;
+#[path = "uapi.rs"]
+mod uapi;
 
 const TOOL_BUDGET: Duration = Duration::from_secs(8);
 const SNAPSHOT_BUDGET: Duration = Duration::from_secs(90);
