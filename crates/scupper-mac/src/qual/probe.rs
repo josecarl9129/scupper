@@ -3,17 +3,88 @@ use serde_json::Value;
 
 use super::Verdict;
 
-pub(super) const NAMES: [&str; 9] = [
+pub(super) const NAMES: [&str; 10] = [
     "pf-starters",
     "pf-eexist",
     "proc-identity",
     "utun-handoff",
+    "utun-direct",
     "storage",
     "sc-session",
     "dns-keys",
     "dns-default",
     "dns-default-minimal",
 ];
+
+// Required failures take precedence over missing observations. Optional rows
+// never participate. The artifact checker also verifies raw-value consistency.
+pub(super) fn direct_verdict(value: &Value) -> Result<Verdict, &'static str> {
+    const IDS: [&str; 17] = [
+        "spawn",
+        "alive",
+        "socket",
+        "kernel_socket",
+        "uapi",
+        "offsets",
+        "shared_identity",
+        "independent_identity",
+        "dup_identity",
+        "uapi_peer",
+        "child_killed",
+        "held_after_child",
+        "release_after_close",
+        "holder_killed",
+        "held_after_holder",
+        "release_after_both",
+        "cleanup",
+    ];
+    let events = value["events"].as_array().ok_or("missing direct events")?;
+    let rows: Vec<_> = events
+        .iter()
+        .filter(|e| e["event"] == "direct-result")
+        .collect();
+    if rows.len() != IDS.len() {
+        return Err("incomplete direct results");
+    }
+    let mut failed = false;
+    let mut unavailable = false;
+    for id in IDS {
+        let matching: Vec<_> = rows.iter().filter(|e| e["id"] == id).collect();
+        if matching.len() != 1 || !matching[0]["raw"].is_object() {
+            return Err("missing or duplicate direct result");
+        }
+        match matching[0]["status"].as_str() {
+            Some("pass") => {}
+            Some("fail") => failed = true,
+            Some("env_error")
+                if matching[0]["raw"]["reason"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty()) =>
+            {
+                unavailable = true;
+            }
+            _ => return Err("invalid direct status or missing environment reason"),
+        }
+    }
+    let verdict = if failed {
+        Verdict::ContractViolation
+    } else if unavailable {
+        Verdict::Inconclusive
+    } else {
+        Verdict::AssumptionHolds
+    };
+    let declarations: Vec<_> = events
+        .iter()
+        .filter(|e| e["event"] == "direct-verdict")
+        .collect();
+    if declarations.len() != 1
+        || serde_json::from_value::<Verdict>(declarations[0]["verdict"].clone()).ok()
+            != Some(verdict)
+    {
+        return Err("direct verdict contradicts required results");
+    }
+    Ok(verdict)
+}
 
 pub(super) fn questions(value: &Value) -> Result<Vec<(String, Verdict, u32)>, &'static str> {
     let events = value["events"]
@@ -211,6 +282,58 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn direct_required_failures_override_environment_and_ignore_measurements()
+    -> Result<(), &'static str> {
+        let ids = [
+            "spawn",
+            "alive",
+            "socket",
+            "kernel_socket",
+            "uapi",
+            "offsets",
+            "shared_identity",
+            "independent_identity",
+            "dup_identity",
+            "uapi_peer",
+            "child_killed",
+            "held_after_child",
+            "release_after_close",
+            "holder_killed",
+            "held_after_holder",
+            "release_after_both",
+            "cleanup",
+        ];
+        let mut rows: Vec<_> = ids
+            .into_iter()
+            .map(|id| json!({"event":"direct-result", "id":id, "status":"pass", "raw":{}}))
+            .collect();
+        rows.push(json!({"event":"direct-measurement", "status":"fail"}));
+        rows.push(json!({"event":"direct-verdict", "verdict":"assumption_holds"}));
+        let good = json!({"events":rows});
+        assert_eq!(direct_verdict(&good)?, Verdict::AssumptionHolds);
+        for index in 0..ids.len() {
+            let mut bad = good.clone();
+            bad["events"][index]["status"] = json!("fail");
+            bad["events"][18]["verdict"] = json!("contract_violation");
+            assert_eq!(direct_verdict(&bad)?, Verdict::ContractViolation);
+            bad["events"][index]["status"] = json!("env_error");
+            bad["events"][index]["raw"]["reason"] = json!("SDK observation unavailable");
+            bad["events"][18]["verdict"] = json!("inconclusive");
+            assert_eq!(direct_verdict(&bad)?, Verdict::Inconclusive);
+            bad["events"][18]["verdict"] = json!("assumption_holds");
+            assert!(direct_verdict(&bad).is_err());
+        }
+        let mut mixed = good.clone();
+        mixed["events"][0]["status"] = json!("env_error");
+        mixed["events"][0]["raw"]["reason"] = json!("missing tool");
+        mixed["events"][1]["status"] = json!("fail");
+        mixed["events"][18]["verdict"] = json!("contract_violation");
+        assert_eq!(direct_verdict(&mixed)?, Verdict::ContractViolation);
+        assert!(direct_verdict(&json!({"events":[]})).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn every_probe_has_a_bounded_measurement_manifest_entry() -> Result<(), serde_json::Error> {
         let manifest = super::super::Manifest::bundled()?;
         for name in NAMES {
@@ -271,8 +394,14 @@ mod tests {
             .filter(|case| case.group == "probe")
             .map(|case| u64::from(case.budget_minutes) * 60)
             .sum();
+        let probe_deadline = arm
+            .split("= probe ]; then after=")
+            .nth(1)
+            .and_then(|tail| tail.split(';').next())
+            .and_then(|seconds| seconds.parse::<u64>().ok())
+            .ok_or("missing probe deadline")?;
         assert!(
-            deadlines[0] >= probe_seconds + super::super::model::ORDINARY_FINAL_RESTORE_SECONDS
+            probe_deadline >= probe_seconds + super::super::model::ORDINARY_FINAL_RESTORE_SECONDS
         );
         let restore_minutes = workflow
             .split("- name: Restore qualification state")
@@ -295,6 +424,7 @@ mod tests {
         assert_eq!(
             overrides,
             [
+                r#"if [ "${{ matrix.group }}" = probe ]; then after=1320; fi"#,
                 r#"if [ "${{ matrix.group }}" = pf ]; then after=1800; fi"#,
                 r#"if [ "${{ matrix.group }}" = contracts ]; then after=3360; fi"#
             ]
@@ -314,7 +444,7 @@ mod tests {
             .sum();
         let workflow = include_str!("../../../../.github/workflows/ci.yml");
         let after: u64 = workflow
-            .split("then after=")
+            .split("= pf ]; then after=")
             .nth(1)
             .ok_or("pf override missing")?
             .split(';')

@@ -46,6 +46,13 @@
       "supported_assumptions": []
     },
     {
+      "id": "Q-PROBE-UTUN-DIRECT",
+      "group": "probe",
+      "minimum_iterations": 1,
+      "budget_minutes": 2,
+      "supported_assumptions": []
+    },
+    {
       "id": "Q-PROBE-STORAGE",
       "group": "probe",
       "minimum_iterations": 1,
@@ -268,6 +275,10 @@
     "contracts": {
       "cell_budget_minutes": 103,
       "overhead_minutes": 46
+    },
+    "probe": {
+      "cell_budget_minutes": 77,
+      "overhead_minutes": 57
     }
   }
 }

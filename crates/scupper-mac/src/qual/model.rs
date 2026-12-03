@@ -236,7 +236,7 @@ mod tests {
         assert_eq!(manifest.cell_budget_minutes - manifest.overhead_minutes, 18);
         assert_eq!(MAX_FINAL_RESTORE_SECONDS, 600);
         assert_eq!(max_final_restore_seconds("probe"), 240);
-        assert_eq!(manifest.cases.len(), 35);
+        assert_eq!(manifest.cases.len(), 36);
         let tools: Vec<_> = manifest
             .cases
             .iter()
@@ -424,7 +424,7 @@ mod tests {
             "group: [smoke, base, tool, tool-mutants, store, pf, pf-x, pf-x-stale, probe, probe-hijack, contracts]"
         ));
         assert!(native.contains(&format!(
-            "matrix.group == 'pf' && 80 || {}",
+            "matrix.group == 'probe' && 77 || {}",
             budget.cell_budget_minutes
         )));
         assert!(native.contains("continue-on-error: ${{ matrix.group == 'probe-hijack' }}"));

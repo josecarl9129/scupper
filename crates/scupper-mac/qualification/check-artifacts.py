@@ -9,6 +9,7 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from direct_artifacts import validate_direct
 from desc_artifacts import validate_desc_rows, validate_hidden_rows
 from flush_artifacts import validate_flush_outcomes
 from ruleset_artifacts import validate_ruleset_abi
@@ -72,7 +73,7 @@ else:
     # The probe is needed until run completes. Remove it before artifact upload;
     # layout JSON and compiler evidence are retained.
     binaries = ["abi-probe", "wireguard-go", "scratch-sleep", "renamed-sleep", "hard-sleep", "storage.dmg"]
-    binaries += ["probe-" + name for name in ["pf-starters", "pf-eexist", "proc-identity", "utun-handoff", "storage", "sc-session", "dns-keys", "dns-default"]]
+    binaries += ["probe-" + name for name in ["pf-starters", "pf-eexist", "proc-identity", "utun-handoff", "utun-direct", "storage", "sc-session", "dns-keys", "dns-default"]]
     for name in binaries:
         for path in root.rglob(name):
             if path.is_file() or path.is_symlink():
@@ -242,6 +243,26 @@ else:
                     validate_hidden_rows(json.loads(evidence.read_text()), verdict, depth=depth)
             except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
                 identity_errors.append(f"{case}: invalid hidden evidence: {error}")
+
+    direct_case = root / "Q-PROBE-UTUN-DIRECT.json"
+    if direct_case.exists():
+        try:
+            record = json.loads(direct_case.read_text())
+            captures = record.get("evidence", [])
+            # A guard failure before execution has no C event stream.
+            if not captures:
+                if (record["verdict"] != "inconclusive" or record["iterations"] != 0
+                        or not isinstance(record.get("detail"), str) or not record["detail"].strip()):
+                    raise ValueError("missing direct evidence")
+            else:
+                if len(captures) != 1:
+                    raise ValueError("expected one direct capture")
+                capture = captures[0]
+                validate_direct(json.loads(capture["stdout"]), record["verdict"])
+                if capture.get("exit_code") != 0 or capture.get("timed_out") or capture.get("truncated"):
+                    raise ValueError("incomplete direct capture")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            identity_errors.append(f"Q-PROBE-UTUN-DIRECT: invalid direct evidence: {error}")
 
     if identity_errors:
         # Always-upload must never publish a stale verdict as valid evidence.

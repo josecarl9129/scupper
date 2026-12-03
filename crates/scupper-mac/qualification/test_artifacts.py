@@ -321,6 +321,129 @@ class ArtifactTests(unittest.TestCase):
         self.assertIn(f'out.join("{marker}")', restore)
         self.assertIn('hidden case cleanup failed before Q-RESTORE', restore)
 
+    def direct_fixture(self):
+        from direct_artifacts import REQUIRED
+        raws = {
+            "spawn": dict(pid=123, source_fd=10, source_getfd=1, return_codes=[0] * 16,
+                          child_fd3_getfd="not observable"),
+            "alive": dict(pid=123, alive=True, observed_ms=3000),
+            "socket": dict(fd=11, appeared_ms=50, name="utun7"),
+            "kernel_socket": dict(matches=1, unit=7, observed=True),
+            "uapi": dict(sent=7, reply="errno=0\n\n"),
+            "offsets": dict(socket_info=136, socket_fdinfo=160),
+            "shared_identity": dict(matches=1, own=42, all_equal_nonzero=True),
+            "independent_identity": dict(own=42, other=43),
+            "dup_identity": dict(own=42, duplicate=42),
+            "uapi_peer": dict(rc=0, peer=123, pid=123, length=4, expected_length=4),
+            "child_killed": dict(killed=True),
+            "holder_killed": dict(killed=True),
+            "held_after_child": dict(present=True, connect_rc=-1, errno=16, child_alive=True),
+            "held_after_holder": dict(present=True, connect_rc=-1, errno=16, child_alive=True),
+            "release_after_close": dict(connect_rc=10, present=False, elapsed_ms=50),
+            "release_after_both": dict(connect_rc=10, present=False, elapsed_ms=50, child_killed=True),
+            "cleanup": dict(no_added_utun=True, before_rc=0, after_rc=0, processes_clean=True, paths_clean=True),
+        }
+        return {"events": [dict(event="direct-result", id=id, status="pass", raw=raws[id])
+                           for id in REQUIRED] +
+                          [dict(event="direct-verdict", verdict="assumption_holds")]}
+
+    def save_direct(self, value, verdict):
+        # Invalid artifacts are quarantined; each subtest starts with fresh cases.
+        self.write_json("Q-SMOKE.json", self.result)
+        self.write_json("verdicts.json", [self.result])
+        record = dict(self.result, case="Q-PROBE-UTUN-DIRECT", verdict=verdict, iterations=1,
+                      evidence=[dict(stdout=json.dumps(value), exit_code=0, timed_out=False,
+                                     truncated=False)])
+        self.write_json("Q-PROBE-UTUN-DIRECT.json", record)
+
+    def test_direct_holds_and_each_required_false_is_a_violation(self):
+        value = self.direct_fixture()
+        self.save_direct(value, "assumption_holds")
+        self.assertEqual(self.check().returncode, 0)
+        false_values = {
+            "spawn": dict(pid=-1), "alive": dict(alive=False),
+            "socket": dict(fd=-1), "kernel_socket": dict(matches=0),
+            "uapi": dict(reply="errno=5\n\n"), "offsets": dict(socket_info=135),
+            "shared_identity": dict(all_equal_nonzero=False),
+            "independent_identity": dict(other=42), "dup_identity": dict(duplicate=43),
+            "uapi_peer": dict(peer=124), "child_killed": dict(killed=False),
+            "holder_killed": dict(killed=False), "held_after_child": dict(present=False),
+            "held_after_holder": dict(child_alive=False),
+            "release_after_close": dict(connect_rc=-1, present=True),
+            "release_after_both": dict(connect_rc=-1, present=True),
+            "cleanup": dict(no_added_utun=False),
+        }
+        for id, changes in false_values.items():
+            with self.subTest(id=id):
+                bad = copy.deepcopy(value)
+                row = next(row for row in bad["events"] if row.get("id") == id)
+                row["raw"].update(changes)
+                row["status"] = "fail"
+                bad["events"][-1]["verdict"] = "contract_violation"
+                self.save_direct(bad, "contract_violation")
+                self.assertEqual(self.check().returncode, 0)
+                self.save_direct(bad, "assumption_holds")
+                self.assertNotEqual(self.check().returncode, 0)
+                row["status"] = "pass"
+                bad["events"][-1]["verdict"] = "assumption_holds"
+                self.save_direct(bad, "assumption_holds")
+                self.assertNotEqual(self.check().returncode, 0)
+
+    def test_direct_environment_errors_and_measurement_only_rows(self):
+        from direct_artifacts import REQUIRED
+        for id in REQUIRED:
+            with self.subTest(id=id):
+                value = self.direct_fixture()
+                row = next(row for row in value["events"] if row.get("id") == id)
+                row.update(status="env_error", raw=dict(reason="SDK observation unavailable", errno=1))
+                value["events"][-1]["verdict"] = "inconclusive"
+                self.save_direct(value, "inconclusive")
+                self.assertEqual(self.check().returncode, 0)
+        for status in ("pass", "fail", "env_error"):
+            value = self.direct_fixture()
+            for id in ("adopt-generic", "adopt-wrong", "listener-peer", "stderr-capture"):
+                value["events"].append(dict(event="direct-measurement", id=id, status=status,
+                                            raw=dict(mode=2, peer=999)))
+            self.save_direct(value, "assumption_holds")
+            self.assertEqual(self.check().returncode, 0)
+        value = self.direct_fixture()
+        value["events"][0].update(status="env_error", raw=dict(reason="spawn unavailable"))
+        value["events"][1].update(status="fail", raw=dict(alive=False, observed_ms=3000))
+        value["events"][-1]["verdict"] = "contract_violation"
+        self.save_direct(value, "contract_violation")
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_direct_rejects_incomplete_duplicate_and_unexplained_rows(self):
+        for change in ("missing", "duplicate", "unknown", "unexplained", "declaration"):
+            with self.subTest(change=change):
+                value = self.direct_fixture()
+                if change == "missing":
+                    value["events"].pop(0)
+                elif change == "duplicate":
+                    value["events"].append(copy.deepcopy(value["events"][0]))
+                elif change == "unknown":
+                    value["events"][0]["id"] = "unknown"
+                elif change == "unexplained":
+                    value["events"][0].update(status="env_error", raw={})
+                else:
+                    value["events"][-1]["verdict"] = "inconclusive"
+                self.save_direct(value, "assumption_holds")
+                self.assertNotEqual(self.check().returncode, 0)
+        self.save_direct(self.direct_fixture(), "assumption_holds")
+        record = json.loads((self.root / "Q-PROBE-UTUN-DIRECT.json").read_text())
+        record["evidence"][0]["truncated"] = True
+        self.write_json("Q-PROBE-UTUN-DIRECT.json", record)
+        self.assertNotEqual(self.check().returncode, 0)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires the Darwin SDK")
+    def test_direct_compiles_with_native_ci_flags(self):
+        command = ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-v",
+                   str(REPO / "crates/scupper-mac/qualification/probes/utun-direct.c"),
+                   "-framework", "SystemConfiguration", "-framework", "CoreFoundation",
+                   "-o", str(self.root / "probe-utun-direct")]
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def qualification_step(self, name):
         workflow = (REPO / ".github/workflows/ci.yml").read_text()
         step = workflow.split("      - name: " + name + "\n", 1)[1]

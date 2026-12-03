@@ -258,7 +258,7 @@ jobs:
         group: [smoke, base, tool, tool-mutants, store, pf, pf-x, pf-x-stale, probe, probe-hijack, contracts]
     runs-on: ${{ matrix.runner }}
     # Every group reserves the sum of its step ceilings (tested in test_artifacts.py).
-    timeout-minutes: ${{ matrix.group == 'contracts' && 103 || matrix.group == 'pf' && 80 || 75 }}
+    timeout-minutes: ${{ matrix.group == 'contracts' && 103 || matrix.group == 'pf' && 80 || matrix.group == 'probe' && 77 || 75 }}
     continue-on-error: ${{ matrix.group == 'probe-hijack' }}
     env:
       CARGO_BUILD_JOBS: 2
@@ -391,13 +391,14 @@ jobs:
         timeout-minutes: 1
         run: |
           after=1080
+          if [ "${{ matrix.group }}" = probe ]; then after=1320; fi
           if [ "${{ matrix.group }}" = pf ]; then after=1800; fi
           if [ "${{ matrix.group }}" = contracts ]; then after=3360; fi
           # Independent recovery covers the harness and its restore captures.
           /usr/bin/sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT /private/var/db/scupper-qual/scupper-mac-qual arm --group ${{ matrix.group }} --after "$after" --out /private/var/db/scupper-qual/evidence --disposable-runner
       - name: Run qualification cell
         if: matrix.group != 'tool-mutants'
-        timeout-minutes: ${{ matrix.group == 'contracts' && 34 || matrix.group == 'tool' && 10 || matrix.group == 'store' && 10 || matrix.group == 'pf' && 24 || (matrix.group == 'pf-x' || matrix.group == 'pf-x-stale') && 5 || 18 }}
+        timeout-minutes: ${{ matrix.group == 'contracts' && 34 || matrix.group == 'probe' && 20 || matrix.group == 'tool' && 10 || matrix.group == 'store' && 10 || matrix.group == 'pf' && 24 || (matrix.group == 'pf-x' || matrix.group == 'pf-x-stale') && 5 || 18 }}
         run: /usr/bin/sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,ImageOS,ImageVersion,RUNNER_NAME,GITHUB_RUN_ID,GITHUB_SHA /private/var/db/scupper-qual/scupper-mac-qual run --group ${{ matrix.group }} --out /private/var/db/scupper-qual/evidence --disposable-runner
       # Contracts: 41 setup + 34 run + 22 restore + 1 export + 4 checks
       # = 102 minutes within the 103-minute job limit.

@@ -45,7 +45,7 @@ Use one fresh absolute `--out DIR` under that protected directory:
    destination is 127.0.0.53, gateway is 127.0.0.1, interface is lo0, flags include
    H/W and exclude S, and the clone was absent from preflight. It saves a post-state diff and `Q-RESTORE.json`.
 
-Every mutating child waits on an exec grant until its identity/resource intent
+Self-spawned helpers wait on an exec grant until their identity/resource intent
 is durably journaled. A parent dying before granting closes the pipe, so the
 sentinel exits and closes inherited fds. A completed pf acquisition also journals
 its token. Recovery handles death before that token append using the earlier
@@ -88,16 +88,17 @@ capability-probe manifest entries cannot promote an assumption. There are no aut
 
 The ordinary manifest reserves 57 of each 75-minute cell's minutes for setup,
 external restore, export and checks, keeping an 18-minute harness allocation.
-Seven non-hijack probes have two-minute budgets: 14 minutes plus 10% fits the
-18-minute harness allocation, as do the cases plus final restore's four-minute
-maximum. The hijack cell has two one-minute cases including
+The probe group has eight two-minute cases and a separate 77-minute cell
+budget with 57 minutes of overhead: 16 minutes plus 10% fits its 20-minute
+allocation, as do the cases plus final restore's four-minute maximum. The hijack cell has two one-minute cases including
 recovery. `dns-default` runs the DNS-only, OverridePrimary-only and full utun
 phases; `dns-default-minimal` runs the no-Router and no-OverridePrimary phases.
 Each has a nine-second alarm while keys are owned and a ten-second outer command
 deadline. A gated undo sentinel removes both keys on SIGALRM notification,
 unexpected parent EOF or its 8.5-second deadline, in addition to temporary-session
 teardown. The cell is `continue-on-error` on both pinned runners; the independent
-dead-man uses 1080 seconds, as do the other groups except `pf` (1800 seconds)
+dead-man uses 1080 seconds, as do the other groups except `probe` (1320 seconds),
+`pf` (1800 seconds)
 and `contracts` (3360 seconds). The timing regression test
 requires this deadline to exceed both hijack case budgets plus final restore's
 240-second maximum, and to cover the larger probe group plus that maximum.
@@ -117,7 +118,7 @@ They bind the harness and executed capability binaries to their built and staged
 SHA256s. The always-step restores again, stops the dead-man, then exports evidence
 through an unprivileged writer, excluding disk images and mount contents.
 
-The handoff probes use Darwin `<fcntl.h>` F_DUPFD_CLOEXEC to keep spawn sources
+The existing trampoline probes use Darwin `<fcntl.h>` F_DUPFD_CLOEXEC to keep spawn sources
 at fd >=10; `<spawn.h>` actions duplicate them onto targets 0..4. The trampoline
 records fd 3's F_GETFD result before exec. Verbose child stdout/stderr are piped,
 bounded and redacted, and wait events retain raw status, exit code and signal.
@@ -126,6 +127,39 @@ UAPI `get=1` checks `<sys/un.h>` SOL_LOCAL/LOCAL_PEERPID against the child pid;
 compares live p_uuid with both the built file's LC_UUID and the pinned UUID
 D4946FC0-C4E2-3F64-A76D-F48900B81CE7. Its private flavor-17 layout remains
 explicitly local and size-asserted.
+
+`Q-PROBE-UTUN-DIRECT` spawns the pinned wireguard-go directly, with
+SETSIGDEF, SETSIGMASK and CLOEXEC_DEFAULT, `adddup2(high_fd, 3)`, exactly
+`PATH=/usr/bin:/bin`, `WG_TUN_FD=3`, `LOG_LEVEL=verbose`, and `-f <real name>`.
+The direct child has no exec grant; its socket intent is journaled before spawn
+and its pid/start identity immediately afterward. Self-spawned holder and accept
+helpers retain the exec grant. There is a spawn-to-journal interval for the direct
+child; scoped recovery and the interface comparison remain required.
+Stdin/stdout go to `/dev/null`; stderr is continuously drained to a 64 KiB file
+per child, with discarded-byte counts retained. Darwin does not expose a remote
+F_GETFD operation here, so the child's fd 3 flags are recorded as `not observable`.
+
+The `direct-result` rows carry `pass`, `fail` or `env_error` plus raw values.
+They cover three seconds of child liveness, the five-second UAPI deadline,
+SDK fd/socket censuses, exact successful UAPI reply suffix, socket pointer
+identity, both SDK offsets (136/160), peer pid, holder/child death ordering,
+50 ms release polls bounded by five seconds, and final cleanup. The interface
+suffix is zero-based; the control connect unit and `kcsi_unit` are suffix + 1.
+A duplicate and an independent utun are compared while the original is held.
+After holder death the orphaned wireguard-go is killed and its disappearance
+is checked while launchd performs reaping.
+
+The generic `utun` and wrong concrete name runs repeat the spawn, liveness,
+fd census and UAPI measurements in `direct-measurement` rows. Their observed
+socket paths are retained. The three local listener/acceptor arrangements record
+LOCAL_PEERPID before and after acceptance; the third gates the helper until the
+probe has connected and read the peer pid. These rows never determine the verdict.
+Required failures produce `contract_violation`, otherwise an environment error
+produces `inconclusive`, otherwise the result is `assumption_holds`. Both the
+harness and artifact validator recompute this precedence; the artifact validator
+also rejects status/raw-value contradictions and incomplete or duplicate results.
+This case cannot promote a production assumption. Native compilation uses
+`-std=c11 -Wall -Wextra -Werror` in both macOS runner cells.
 
 The pinned source confirms the name-file distinction:
 [main.go lines 114–134](https://github.com/WireGuard/wireguard-go/blob/f333402bd9cbe0f3eeb02507bd14e23d7d639280/main.go#L114-L134)

@@ -1445,7 +1445,7 @@ fn measure_probe(out: &Path, scope: &Path, name: &str, result: &mut CaseResult) 
     let bin = std::env::current_exe()?.with_file_name(format!("probe-{name}"));
     protected_path(&bin, false)?;
     let wg = std::env::current_exe()?.with_file_name("wireguard-go");
-    if matches!(name, "proc-identity" | "utun-handoff") {
+    if matches!(name, "proc-identity" | "utun-handoff" | "utun-direct") {
         protected_path(&wg, false)?;
     }
     fs::DirBuilder::new().mode(0o700).create(scope)?;
@@ -1456,14 +1456,14 @@ fn measure_probe(out: &Path, scope: &Path, name: &str, result: &mut CaseResult) 
         &format!("probe-identity-{name}.json"),
         &json!({
             "name": name, "sha256": format!("{:x}", Sha256::digest(fs::read(&bin)?)),
-            "wireguard_sha256": if matches!(name, "proc-identity" | "utun-handoff") { Some(format!("{:x}", Sha256::digest(fs::read(&wg)?))) } else { None },
+            "wireguard_sha256": if matches!(name, "proc-identity" | "utun-handoff" | "utun-direct") { Some(format!("{:x}", Sha256::digest(fs::read(&wg)?))) } else { None },
         }),
     )?;
     let args = [
         scope.to_str().ok_or("invalid output path")?,
         wg.to_str().ok_or("invalid wireguard path")?,
     ];
-    let count = if matches!(name, "proc-identity" | "utun-handoff") {
+    let count = if matches!(name, "proc-identity" | "utun-handoff" | "utun-direct") {
         2
     } else {
         1
@@ -1490,6 +1490,20 @@ fn classify_probe(
     result: &mut CaseResult,
 ) -> Result<()> {
     let parsed = serde_json::from_str::<Value>(&evidence.stdout);
+    if name == "utun-direct" {
+        result.iterations = u32::from(evidence.complete() && parsed.is_ok());
+        result.detail = "direct utun measurements; required rows determine the verdict; no assumption promotion".into();
+        result.verdict = if evidence.complete() {
+            parsed
+                .as_ref()
+                .ok()
+                .and_then(|value| super::probe::direct_verdict(value).ok())
+                .unwrap_or(Verdict::Inconclusive)
+        } else {
+            Verdict::Inconclusive
+        };
+        return Ok(());
+    }
     let pf_violation = matches!(name, "pf-starters" | "pf-eexist")
         && parsed
             .as_ref()
