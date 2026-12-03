@@ -1,13 +1,14 @@
 //! Direct fd-3 handoff and helper-owned reservation qualification.
+use super::super::child_check::{self, Step};
 use super::tool::{
-    append, check_socket_layout, deadline, ensure, fixture, journal_child, platform,
+    append, check_socket_layout, deadline, ensure, fixture, journal_child, pin, platform,
     prepare_wireguard_directory,
 };
 use super::{
     CaseResult, Result, Verdict, executable_sha256, fs, json, require_ack, save_case, write_json,
 };
 use crate::{
-    native::NativePlatform,
+    native::{NativePlatform, Paths},
     platform::{Child, Platform, SpawnAttributes, SysError},
 };
 use scupper_core::mac::TunnelGeneration;
@@ -131,12 +132,14 @@ pub(super) fn run(out: &Path) -> Result<()> {
         .mode(0o700)
         .create(fixture(out).join("valid"))?;
     let (service, record) = super::tool::launch_job(out, "child", false)?;
+    let passed = record["finished"] == true && record["failed"] == false;
+    let failure = super::super::progress::child_failure(&record);
+    if !passed {
+        eprintln!("{failure}");
+    }
     let stop = super::invoke("/bin/launchctl", &["bootout", &service]);
     ensure(stop.complete(), "child worker bootout failed")?;
-    ensure(
-        record["finished"] == true && record["failed"] == false,
-        "child qualification failed",
-    )
+    ensure(passed, &failure)
 }
 pub(super) fn worker(out: &Path) -> Result<()> {
     let mut rows = Rows {
@@ -162,6 +165,7 @@ pub(super) fn worker(out: &Path) -> Result<()> {
             )?;
         }
     }
+    let main_error = main.as_ref().err().map(|e| super::redact(&e.to_string()));
     for id in IDS {
         if !rows
             .values
@@ -172,8 +176,12 @@ pub(super) fn worker(out: &Path) -> Result<()> {
                 out,
                 id,
                 "env_error",
-                json!({"reason":format!("{main:?}")}),
-                "prerequisite=unavailable",
+                json!({"reason":main_error}),
+                &child_check::prerequisite_detail(
+                    main_error
+                        .as_deref()
+                        .unwrap_or("main completed without case"),
+                ),
             )?;
         }
     }
@@ -185,7 +193,7 @@ pub(super) fn worker(out: &Path) -> Result<()> {
     write_json(
         out,
         "tool-worker-child.json",
-        &json!({"finished":true,"failed":failed,"main_error":main.err().map(|e|e.to_string())}),
+        &json!({"finished":true,"failed":failed,"main_error":main_error}),
     )
 }
 fn child(p: &NativePlatform) -> Result<Child> {
@@ -219,10 +227,13 @@ fn terminate(p: &mut NativePlatform, c: &Child) -> Result<()> {
 fn real(out: &Path, rows: &mut Rows) -> Result<()> {
     let wg = std::env::current_exe()?.with_file_name("wireguard-go");
     let mut session = Session {
-        p: platform(out, &wg)?,
+        p: NativePlatform::new(Paths::qualification(fixture(out).join("valid")))?
+            .with_pins(vec![pin(&wg)?, pin(Path::new("/sbin/pfctl"))?], wg.clone()),
     };
     let p = &mut session.p;
     let pinned_image = p.image_uuid(&wg, deadline(2))?;
+    // The journaled worker/job covers the group until the child PID is known.
+    journal_child(out, std::process::id())?;
     let spawned = p.spawn(TunnelGeneration::new(1)?, attributes(), deadline(10));
     let c = child(p)?;
     journal_child(out, c.pid)?;
@@ -293,6 +304,7 @@ fn real(out: &Path, rows: &mut Rows) -> Result<()> {
         Err(SysError::Failed("native: child may hold utun"))
     );
     let release_error = release.err().map(|e| format!("{e:?}"));
+    journal_child(out, std::process::id())?;
     let second = p.spawn(TunnelGeneration::new(2)?, attributes(), deadline(2));
     let second_rejected = matches!(second, Err(SysError::Failed("native: utun already held")));
     let second_error = second.err().map(|e| format!("{e:?}"));
@@ -301,40 +313,102 @@ fn real(out: &Path, rows: &mut Rows) -> Result<()> {
         json!({"release_error":release_error,"second_spawn_error":second_error,"live_release_rejected":release_rejected,"second_spawn_rejected":second_rejected,"retained_identity":retained_identity}),
         &format!("live_release_rejected={release_rejected} second_spawn_rejected={second_rejected} retained_identity={retained_identity}"))?;
     let own = p.incarnation();
-    let mut census: Vec<_> = scupper_darwin::sysctl_kern_proc_all()?
+    // Keep E snapshots before and after F, but defer an initial error to E.
+    let census = group_members(own.pgid).map_err(|e| format!("initial group census: {e}"));
+    child_check::finish(
+        &mut (p, rows),
+        |(p, rows), step| match step {
+            Step::F => measure_f(out, rows, p, &c),
+            Step::E => measure_e(
+                out,
+                rows,
+                own.pid,
+                own.pgid,
+                &c,
+                census.as_ref().map_err(String::as_str)?,
+            ),
+            Step::Terminate => terminate(p, &c).map_err(|e| format!("terminate/reap: {e}").into()),
+            Step::D => measure_d(out, rows, p, &c, unit),
+        },
+        |(_, rows), id, reason| {
+            rows.record(
+                out,
+                id,
+                "env_error",
+                json!({"reason":reason}),
+                &child_check::prerequisite_detail(reason),
+            )
+        },
+    )
+}
+
+fn group_members(pgid: u32) -> Result<Vec<i32>> {
+    let mut members: Vec<_> = scupper_darwin::sysctl_kern_proc_all()?
         .into_iter()
-        .filter(|r| u32::try_from(r.pgid).ok() == Some(own.pgid))
+        .filter(|r| u32::try_from(r.pgid).ok() == Some(pgid))
         .map(|r| r.pid)
         .collect();
-    census.sort_unstable();
-    let mut expected = vec![i32::try_from(own.pid)?, i32::try_from(c.pid)?];
-    expected.sort_unstable();
+    members.sort_unstable();
+    Ok(members)
+}
+
+fn measure_f(out: &Path, rows: &mut Rows, p: &mut NativePlatform, c: &Child) -> Result<()> {
     let (tool_pid, tool_fds, utun_inherited, sentinel_fd) = pfctl_census(out, p)?;
-    let retained_identity = p.identity(&c, deadline(2)).is_ok();
+    let identity = p.identity(c, deadline(2));
+    let retained_identity = identity.is_ok();
+    let identity_error = identity.err().map(|e| e.to_string());
     rows.emit(out, "F", !utun_inherited && !tool_fds.contains(&sentinel_fd) && retained_identity,
-        json!({"path":"/sbin/pfctl","pid":tool_pid,"fds":tool_fds,"sentinel_fd":sentinel_fd,"utun_inherited":utun_inherited,"retained_identity":retained_identity}),
-        &format!("path=/sbin/pfctl fd_count={} sentinel_fd={sentinel_fd} utun_inherited={utun_inherited}",tool_fds.len()))?;
-    let all = scupper_darwin::sysctl_kern_proc_all()?;
-    let descendants = descendants(&all, own.pid);
+        json!({"path":"/sbin/pfctl","pid":tool_pid,"fds":tool_fds,"sentinel_fd":sentinel_fd,"utun_inherited":utun_inherited,"retained_identity":retained_identity,"identity_error":identity_error}),
+        &format!("path=/sbin/pfctl fds={tool_fds:?} sentinel_fd={sentinel_fd} utun_inherited={utun_inherited} retained_identity={retained_identity} identity_error={identity_error:?}"))
+}
+
+fn measure_e(
+    out: &Path,
+    rows: &mut Rows,
+    helper: u32,
+    group: u32,
+    c: &Child,
+    census: &[i32],
+) -> Result<()> {
+    let mut expected = vec![i32::try_from(helper)?, i32::try_from(c.pid)?];
+    expected.sort_unstable();
+    let all = scupper_darwin::sysctl_kern_proc_all()
+        .map_err(|e| format!("late group/descendant census: {e}"))?;
+    let descendants = descendants(&all, helper);
     let late_group: Vec<_> = all
         .iter()
-        .filter(|r| u32::try_from(r.pgid).ok() == Some(own.pgid))
+        .filter(|r| u32::try_from(r.pgid).ok() == Some(group))
         .map(|r| r.pid)
         .collect();
     let late_ok = descendants == vec![i32::try_from(c.pid)?]
         && late_group.len() == 2
         && expected.iter().all(|pid| late_group.contains(pid));
+    let late_records: Vec<_> = all
+        .iter()
+        .filter(|r| late_group.contains(&r.pid))
+        .map(|r| json!({"pid":r.pid,"ppid":r.ppid,"pgid":r.pgid,"stat":r.stat}))
+        .collect();
     rows.emit(out, "E", census == expected && late_ok,
-        json!({"members":census,"expected":expected,"late_members":late_group,"descendants":descendants,"child_pid":c.pid}),
-        &format!("members={} late_members={} descendants={}", census.len(),late_group.len(),descendants.len()))?;
-    terminate(p, &c)?;
-    let dead_identity = p.identity(&c, deadline(2));
+        json!({"members":census,"expected":expected,"late_members":late_group,"descendants":descendants,"child_pid":c.pid,"helper_pid":helper,"helper_pgid":group,"late_records":late_records}),
+        &format!("members={census:?} expected={expected:?} late_members={late_group:?} descendants={descendants:?}"))
+}
+
+// Called only after the termination step has confirmed that the child is reaped.
+fn measure_d(
+    out: &Path,
+    rows: &mut Rows,
+    p: &mut NativePlatform,
+    c: &Child,
+    unit: u32,
+) -> Result<()> {
+    let dead_identity = p.identity(c, deadline(2));
     let identity_error = matches!(dead_identity, Err(SysError::Failed("native: child gone")));
     let identity_error_reason = dead_identity.err().map(|e| format!("{e:?}"));
     let held_present = scupper_darwin::interface_index(&c.utun).is_ok();
     let held_busy = busy(unit);
     let start = Instant::now();
-    p.release_utun(deadline(2))?;
+    p.release_utun(deadline(2))
+        .map_err(|e| format!("release_utun: {e}"))?;
     while scupper_darwin::interface_index(&c.utun).is_ok()
         && start.elapsed() < Duration::from_secs(2)
     {
@@ -353,6 +427,7 @@ fn negative(out: &Path, rows: &mut Rows, id: &str, binary: &str) -> Result<()> {
         p: platform(out, &path)?,
     };
     let p = &mut session.p;
+    journal_child(out, std::process::id())?;
     let outcome = p.spawn(TunnelGeneration::new(3)?, attributes(), deadline(2));
     let spawn_error = outcome.as_ref().err().map(|e| format!("{e:?}"));
     let c = child(p)?;
@@ -496,33 +571,48 @@ fn descendants(all: &[scupper_darwin::KProc], helper: u32) -> Vec<i32> {
 
 fn pfctl_census(out: &Path, p: &mut NativePlatform) -> Result<(u32, Vec<i32>, bool, i32)> {
     let held = p.qualification_utun().ok_or("utun handle absent")?;
-    let sentinel = scupper_darwin::qual_inheritable_fd(held.as_fd(), 60)?;
+    let sentinel = scupper_darwin::qual_inheritable_fd(held.as_fd(), 60)
+        .map_err(|e| format!("pfctl sentinel fd: {e}"))?;
     let mut census = None;
     let mut observe = |tool: &scupper_darwin::Spawned| {
         census = Some((|| -> Result<_> {
-            journal_child(out, tool.pid())?;
-            let fds = scupper_darwin::proc_fds(tool.pid())?;
+            journal_child(out, tool.pid()).map_err(|e| format!("pfctl child journal: {e}"))?;
+            let fds = scupper_darwin::proc_fds(tool.pid())
+                .map_err(|e| format!("pfctl pid={} proc_fds: {e}", tool.pid()))?;
             let mut inherited = false;
-            for fd in tool.socket_fds()? {
-                inherited |= tool.socket_so(fd)?.is_utun();
+            for fd in tool
+                .socket_fds()
+                .map_err(|e| format!("pfctl pid={} socket_fds: {e}", tool.pid()))?
+            {
+                inherited |= tool
+                    .socket_so(fd)
+                    .map_err(|e| format!("pfctl pid={} socket_so fd={fd}: {e}", tool.pid()))?
+                    .is_utun();
             }
             Ok((tool.pid(), fds, inherited, sentinel.as_raw_fd()))
         })());
     };
     // The production runner owns the child and holds stdin open while observing
     // its actual pipes and fd actions. -n parses without changing packet filters.
-    let result = p.run_tool(
-        crate::platform::Tool::Pfctl,
-        Path::new("/sbin/pfctl"),
-        &["pfctl", "-n", "-f", "-"],
-        b"",
-        8192,
-        deadline(4),
-        Some(&mut observe),
-    )?;
+    journal_child(out, std::process::id())?;
+    let result = p
+        .run_tool(
+            crate::platform::Tool::Pfctl,
+            Path::new("/sbin/pfctl"),
+            &["pfctl", "-n", "-f", "-"],
+            b"",
+            8192,
+            deadline(4),
+            Some(&mut observe),
+        )
+        .map_err(|e| format!("pfctl run_tool: {e}"))?;
+    let observed = census.ok_or("pfctl tool observer did not run")??;
     ensure(
         result.reap.settled() && !result.timed_out && !result.io_failed,
-        "pfctl census incomplete",
+        &format!(
+            "pfctl census incomplete: reap={:?} timed_out={} io_failed={}",
+            result.reap, result.timed_out, result.io_failed
+        ),
     )?;
-    census.ok_or("tool observer did not run")?
+    Ok(observed)
 }

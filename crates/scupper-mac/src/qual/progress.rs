@@ -2,6 +2,17 @@
 use super::{CaseResult, redact};
 use std::collections::BTreeSet;
 
+pub(super) fn child_failure(record: &serde_json::Value) -> String {
+    let reason = record["main_error"].as_str().unwrap_or("none");
+    format!(
+        "child qualification failed main_error={}",
+        redact(reason)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    )
+}
+
 pub(super) fn line(result: &CaseResult) -> String {
     if result.case.starts_with("Q-CHILD-") {
         let status = match result.verdict {
@@ -94,6 +105,27 @@ mod tests {
         let summary = line(&row);
         assert!(summary.starts_with("Q-CHILD-G pass attempts=1000 "));
         assert!(!summary.contains("fixture-secret") && !summary.contains('\n'));
+    }
+
+    #[test]
+    fn child_errors_include_redacted_prerequisite_and_worker_reasons() {
+        let reason = "pfctl proc_fds: permission denied\nprivate_key=fixture-secret";
+        let mut row = result(
+            "Q-CHILD-F",
+            &super::super::child_check::prerequisite_detail(reason),
+        );
+        row.verdict = Verdict::Inconclusive;
+        let summary = line(&row);
+        assert!(summary.starts_with(
+            "Q-CHILD-F env_error prerequisite=unavailable reason=pfctl proc_fds: permission denied"
+        ));
+        let failure = child_failure(&serde_json::json!({"failed":true,"main_error":reason}));
+        assert!(failure.starts_with(
+            "child qualification failed main_error=pfctl proc_fds: permission denied"
+        ));
+        for text in [summary, failure] {
+            assert!(!text.contains("fixture-secret") && !text.contains('\n'));
+        }
     }
 
     #[test]

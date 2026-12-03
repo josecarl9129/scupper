@@ -9,6 +9,8 @@
 #[cfg(any(target_os = "macos", test))]
 mod base_check;
 #[cfg(any(target_os = "macos", test))]
+mod child_check;
+#[cfg(any(target_os = "macos", test))]
 mod child_stage;
 #[cfg(any(target_os = "macos", test))]
 mod desc_controls;

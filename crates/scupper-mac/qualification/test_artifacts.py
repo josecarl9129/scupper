@@ -1657,8 +1657,19 @@ exit 1
         self.assertLess(worker.index("negative(out"), worker.index("save_case(out, result)"))
         self.assertIn("*previous = result", rows)
         census = source.split("fn pfctl_census(", 1)[1]
-        self.assertIn("p.run_tool(", census)
+        self.assertRegex(census, r"p\s*\.run_tool\(")
         self.assertNotIn("scupper_darwin::spawn(", census)
+        real = source.split("fn real(", 1)[1].split("fn group_members(", 1)[0]
+        self.assertIn('with_pins(vec![pin(&wg)?, pin(Path::new("/sbin/pfctl"))?]', real)
+        self.assertIn("child_check::finish(", real)
+        self.assertIn("Step::Terminate => terminate(p, &c)", real)
+        self.assertIn("Step::D => measure_d(out, rows, p, &c, unit)", real)
+        for function, spawn in [(real, "let spawned = p.spawn("),
+                                (real, "let second = p.spawn("),
+                                (source.split("fn negative(", 1)[1], "let outcome = p.spawn("),
+                                (census, "let result = p")]:
+            before = function.split(spawn, 1)[0].rstrip()
+            self.assertTrue(before.endswith("journal_child(out, std::process::id())?;"))
         runner = (REPO / "crates/scupper-mac/src/native/tool.rs").read_text()
         shared = runner.split("pub(super) fn run_observed(", 1)[1]
         self.assertLess(shared.index("records.tools.push"), shared.index("observe("))
