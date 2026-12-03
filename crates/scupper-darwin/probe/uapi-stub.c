@@ -102,10 +102,16 @@ int main(int argc, char **argv) {
             do { n = read(fd, &byte, 1); } while (n < 0 && errno == EINTR);
             if (n > 0) received += (unsigned)n;
             erase(&byte, sizeof(byte)); report();
-            struct pollfd paused = { .fd = fd, .events = 0 };
-            while (poll(&paused, 1, 20) >= 0 || errno == EINTR) {
-                if (paused.revents & (POLLHUP | POLLERR | POLLNVAL)) break;
+            /* Never reply. Closure is observed as EOF: macOS reports no POLLHUP on a unix
+               stream while unread input remains, so drain the rest without counting it. */
+            char rest[1024];
+            for (;;) {
+                ssize_t m = read(fd, rest, sizeof(rest));
+                if (m < 0 && errno == EINTR) continue;
+                if (m <= 0) break;
+                erase(rest, sizeof(rest));
             }
+            erase(rest, sizeof(rest));
             closed_count++; report(); close(fd); continue;
         }
         char input[16384] = {0};
