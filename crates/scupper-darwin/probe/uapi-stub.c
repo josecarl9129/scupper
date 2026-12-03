@@ -15,6 +15,11 @@
 #ifndef UAPI_MODE
 #define UAPI_MODE "errno"
 #endif
+/* macOS has no explicit_bzero; a volatile store loop is not elided. */
+static void erase(void *p, size_t n) {
+    volatile unsigned char *b = p;
+    while (n--) *b++ = 0;
+}
 static volatile sig_atomic_t reexec;
 static unsigned connections, received, closed_count, executions;
 static const char *report_path;
@@ -44,9 +49,9 @@ static void wait_close(int fd) {
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) break;
         received += (unsigned)n;
-        explicit_bzero(bytes, sizeof(bytes));
+        erase(bytes, sizeof(bytes));
     }
-    explicit_bzero(bytes, sizeof(bytes));
+    erase(bytes, sizeof(bytes));
     closed_count++;
     report();
 }
@@ -96,7 +101,7 @@ int main(int argc, char **argv) {
             ssize_t n;
             do { n = read(fd, &byte, 1); } while (n < 0 && errno == EINTR);
             if (n > 0) received += (unsigned)n;
-            explicit_bzero(&byte, sizeof(byte)); report();
+            erase(&byte, sizeof(byte)); report();
             struct pollfd paused = { .fd = fd, .events = 0 };
             while (poll(&paused, 1, 20) >= 0 || errno == EINTR) {
                 if (paused.revents & (POLLHUP | POLLERR | POLLNVAL)) break;
@@ -114,7 +119,7 @@ int main(int argc, char **argv) {
             for (size_t i = 1; i < used; ++i) if (input[i-1] == '\n' && input[i] == '\n') complete = 1;
             if (complete) break;
         }
-        explicit_bzero(input, sizeof(input)); report();
+        erase(input, sizeof(input)); report();
         if (!complete) { closed_count++; report(); close(fd); continue; }
         if (strcmp(mode, "first-line") == 0) (void)send_bytes(fd, "errno=0\n", 8);
         else if (strcmp(mode, "errno") == 0) (void)send_bytes(fd, "errno=1\n\n", 9);
