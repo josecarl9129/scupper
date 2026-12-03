@@ -1,5 +1,6 @@
 //! Native macOS boundary. Construction remains qualification-only until the
 //! install-record writer and production process identity are qualified.
+mod artifacts;
 mod pf;
 pub mod tool;
 mod uapi;
@@ -41,6 +42,9 @@ pub(crate) const PRODUCTION_LOCK: &str = "/private/var/db/scupper/run/scupper.lo
 pub(crate) const PRODUCTION_CONTROL: &str = "/private/var/db/scupper/run/scupper.sock";
 
 const UNIMPLEMENTED: SysError = SysError::Failed("native: not implemented");
+
+#[cfg(feature = "qualification")]
+type ArtifactCreateHook = Box<dyn Fn(&str) -> Result<(), SysError> + Send>;
 
 #[cfg(feature = "qualification")]
 type UapiSpawnHook = Box<dyn FnOnce(&str) -> Result<(), SysError> + Send>;
@@ -121,6 +125,15 @@ pub struct NativePlatform {
     control: Option<UnixListener>,
     records: Records<scupper_darwin::Spawned>,
     utun: Option<HeldUtun>,
+    artifact_journal: crate::utun_journal::Journal,
+    #[cfg(feature = "qualification")]
+    artifact_spawn_hook: Option<Box<dyn FnOnce() -> Result<(), SysError> + Send>>,
+    #[cfg(feature = "qualification")]
+    artifact_unlink_hook: Option<UapiSpawnHook>,
+    #[cfg(feature = "qualification")]
+    artifact_create_hook: Option<ArtifactCreateHook>,
+    #[cfg(feature = "qualification")]
+    artifact_metadata_error: bool,
     uapi_material: Option<crate::decode::uapi::UapiMaterial>,
     #[cfg(feature = "qualification")]
     uapi_spawn_hook: Option<UapiSpawnHook>,
@@ -128,6 +141,8 @@ pub struct NativePlatform {
     uapi_report: Option<PathBuf>,
     #[cfg(feature = "qualification")]
     utun_so_override: Option<u64>,
+    #[cfg(feature = "qualification")]
+    next_utun_unit: Option<u32>,
     pins: Vec<TrustedExecutable>,
     child_pin: PathBuf,
     storage: crate::platform::storage::darwin::Storage,
@@ -172,6 +187,7 @@ impl NativePlatform {
         }
         scupper_darwin::check_sigchld().map_err(|_| SysError::Failed("native: unsafe SIGCHLD"))?;
         Ok(Self {
+            artifact_journal: crate::utun_journal::Journal::new(&paths.root),
             paths,
             #[cfg(feature = "qualification")]
             trace: std::cell::RefCell::default(),
@@ -179,6 +195,14 @@ impl NativePlatform {
             control: None,
             records: Records::default(),
             utun: None,
+            #[cfg(feature = "qualification")]
+            artifact_spawn_hook: None,
+            #[cfg(feature = "qualification")]
+            artifact_unlink_hook: None,
+            #[cfg(feature = "qualification")]
+            artifact_create_hook: None,
+            #[cfg(feature = "qualification")]
+            artifact_metadata_error: false,
             uapi_material: None,
             #[cfg(feature = "qualification")]
             uapi_spawn_hook: None,
@@ -186,6 +210,8 @@ impl NativePlatform {
             uapi_report: None,
             #[cfg(feature = "qualification")]
             utun_so_override: None,
+            #[cfg(feature = "qualification")]
+            next_utun_unit: None,
             pins: Vec::new(),
             storage: crate::platform::storage::darwin::Storage::default(),
             child_pin: crate::platform::DEFAULT_CHILD_PATH.into(),
@@ -1290,6 +1316,7 @@ impl Platform for NativePlatform {
         self.utun = None;
         Ok(())
     }
+    #[allow(clippy::too_many_lines)] // Durable name precedes the serialized fd/child handoff.
     fn spawn(
         &mut self,
         generation: TunnelGeneration,
@@ -1322,8 +1349,9 @@ impl Platform for NativePlatform {
         }
         // Create before blocking pin reads. Until posix_spawn succeeds the local
         // handle is unshared and RAII closes it on every failure.
-        let utun =
-            scupper_darwin::utun_create().map_err(|_| SysError::Failed("native: utun create"))?;
+        let utun = self.create_child_utun()?;
+        self.record_artifact_name(utun.name())?;
+        self.expired(deadline)?;
         #[cfg(feature = "qualification")]
         if let Some(hook) = self.uapi_spawn_hook.take() {
             hook(utun.name())?;
@@ -1395,7 +1423,12 @@ impl Platform for NativePlatform {
             version: None,
             generation: generation.value(),
         });
-        self.finish_spawn(index, before, &pin, deadline)
+        let result = self.finish_spawn(index, before, &pin, deadline)?;
+        #[cfg(feature = "qualification")]
+        if let Some(hook) = self.artifact_spawn_hook.take() {
+            hook()?;
+        }
+        Ok(result)
     }
 
     fn configure(
@@ -1555,19 +1588,11 @@ impl Platform for NativePlatform {
             Err(UNIMPLEMENTED)
         }
     }
-    fn managed_artifacts(&mut self, _deadline: Deadline) -> Enumeration<Vec<String>> {
-        self.trace_call("managed_artifacts");
-        {
-            self.trace_call("failed:managed_artifacts:native: not implemented");
-            Enumeration::Incomplete(UNIMPLEMENTED)
-        }
+    fn managed_artifacts(&mut self, deadline: Deadline) -> Enumeration<Vec<String>> {
+        self.artifact_inventory(deadline)
     }
-    fn cleanup_artifacts(&mut self, _deadline: Deadline) -> Result<(), SysError> {
-        self.trace_call("cleanup_artifacts");
-        {
-            self.trace_call("failed:cleanup_artifacts:native: not implemented");
-            Err(UNIMPLEMENTED)
-        }
+    fn cleanup_artifacts(&mut self, deadline: Deadline) -> Result<(), SysError> {
+        self.artifact_cleanup(deadline)
     }
     fn remove_anchor(&mut self, deadline: Deadline) -> Result<(), SysError> {
         self.trace_call("remove_anchor");

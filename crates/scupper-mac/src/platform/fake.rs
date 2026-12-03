@@ -482,6 +482,12 @@ pub struct FakePlatform {
     pub children: BTreeMap<u32, Child>,
     /// Managed removable files; the lifetime lock/control socket are separate.
     pub artifacts: BTreeSet<String>,
+    /// Exact recorded names and their own-path state.
+    pub artifact_states: BTreeMap<String, super::artifacts::Artifact>,
+    /// Entries outside the recorded set; never inspected by inventory.
+    pub unrelated_artifacts: BTreeMap<String, Vec<u8>>,
+    /// Replace a classified stale vnode immediately before unlink.
+    pub artifact_swap: bool,
     /// launchd `AbandonProcessGroup` setting; false kills only the helper group.
     pub abandon_process_group: bool,
     /// Apply a group-killed tool's pending effect at crash (default: true).
@@ -792,6 +798,9 @@ impl FakePlatform {
             held_utun: None,
             children: BTreeMap::new(),
             artifacts: BTreeSet::new(),
+            artifact_states: BTreeMap::new(),
+            unrelated_artifacts: BTreeMap::new(),
+            artifact_swap: false,
             abandon_process_group: false,
             launchd_kill_applies_pending: true,
             spawned_records: Vec::new(),
@@ -3039,7 +3048,25 @@ impl Platform for FakePlatform {
             trace.borrow_mut().push("managed_artifacts");
         }
         match self.checked(Call::Artifacts, deadline) {
-            Ok(()) => Enumeration::Complete(self.artifacts.iter().cloned().collect()),
+            Ok(()) => {
+                let mut entries = self.artifacts.clone();
+                let mut first = None;
+                for (name, state) in &self.artifact_states {
+                    match state.removable() {
+                        Ok(true) => {
+                            entries.insert(name.clone());
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            first.get_or_insert(error);
+                        }
+                    }
+                }
+                first.map_or_else(
+                    || Enumeration::Complete(entries.into_iter().collect()),
+                    Enumeration::Incomplete,
+                )
+            }
             Err(error) => Enumeration::Incomplete(error),
         }
     }
@@ -3048,7 +3075,23 @@ impl Platform for FakePlatform {
             trace.borrow_mut().push("cleanup_artifacts");
         }
         self.checked(Call::CleanupArtifacts, deadline)?;
+        let mut first = None;
+        for state in self.artifact_states.values_mut() {
+            match state.removable() {
+                Err(error) => {
+                    first.get_or_insert(error);
+                }
+                Ok(true) if self.artifact_swap => {
+                    self.artifact_swap = false;
+                    first.get_or_insert(SysError::Failed("artifact: path changed before unlink"));
+                }
+                Ok(_) => *state = super::artifacts::Artifact::Absent,
+            }
+        }
         self.artifacts.clear();
+        if let Some(error) = first {
+            return Err(error);
+        }
         #[cfg(test)]
         self.capture_completed(Call::CleanupArtifacts);
         Ok(())

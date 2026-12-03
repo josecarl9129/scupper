@@ -1,9 +1,51 @@
 """Recompute the direct child handoff results from their persisted observations."""
 REQUIRED = tuple("Q-CHILD-" + case for case in (
-    "A", "B", "C", "D", "E", "F", "G", "H", "NO-LISTENER", "STALE", "WRONG-PATH", "INDEPENDENT", "EMPTY"))
+    "A", "B", "C", "D", "E", "F", "G", "H", "NO-LISTENER", "STALE", "WRONG-PATH", "INDEPENDENT", "EMPTY", "I", "J", "K", "L", "M", "N", "O", "P", "P-CORRUPT", "OWNED-LIVE", "ERROR", "RESTORE", "BUSY", "ALL"))
 
 
 def measured(case, raw):
+    if case == "I":
+        return all(raw[k] is True for k in ("real_child", "econnrefused", "listed", "cleaned", "empty", "path_absent"))
+    if case == "J":
+        return (all(raw[k] is True for k in ("incomplete", "cleanup_refused", "retained", "contract_ok"))
+                and raw["bytes"] == 0 and raw["closed"] >= 2
+                and raw["reason"] == 'Failed("foreign process listening at recorded name")')
+    if case == "K":
+        return (all(raw[k] is True for k in ("listed_only_ours", "untouched", "empty", "contract_ok"))
+                and raw["unrelated_count"] == 4)
+    if case == "L":
+        return (raw["refused"] == 4 and raw["retained"] == 4 and raw["target_untouched"] is True
+                and raw["stale_target_untouched"] is True and raw["socket_symlink_listed"] is False
+                and raw["reasons"] == ['Failed("artifact: symlink")', 'Failed("artifact: regular file")', 'Failed("artifact: directory")', 'Failed("artifact: symlink")'])
+    if case == "M":
+        return (all(raw[k] is True for k in ("different_inode", "refused", "replacement_untouched"))
+                and raw["reason"] == 'Err(Failed("artifact: path changed before unlink"))')
+    if case == "N":
+        return (raw["ordered"] is True and raw["empty"] is True and type(raw["linger_ms"]) is int and raw["linger_ms"] >= 0
+                and type(raw["interface_lingers"]) is bool and raw["stopped"] is True and raw["swept"] is True
+                and raw["scope"] == "adapter cleanup in engine order")
+    if case == "O":
+        return (all(raw[k] is True for k in ("reused", "stale_refused", "startup_removed", "authenticated_new", "new_path_exists"))
+                and raw["cleanup_removed"] is False and raw["new_generation"] == 2)
+    if case == "P":
+        return all(raw[k] is True for k in ("flow_interrupted", "stale_socket", "journal_known", "listed", "cleaned", "empty", "journal_dropped", "path_absent"))
+    if case == "P-CORRUPT":
+        return (all(raw[k] is True for k in ("incomplete", "cleanup_refused", "retained"))
+                and raw["complete_empty"] is False and raw["reason"] == 'Failed("artifact names: journal unreadable")')
+    if case == "OWNED-LIVE":
+        return (all(raw[k] is True for k in ("incomplete", "cleanup_refused", "retained"))
+                and raw["reason"] == 'Failed("owned child still listening")')
+    if case == "ERROR":
+        return (all(raw[k] is True for k in ("incomplete", "cleanup_refused", "retained"))
+                and raw["nlink"] == 2 and raw["read_incomplete"] is True and raw["read_cleanup_refused"] is True
+                and raw["read_retained"] is True and raw["read_reason"] == 'Failed("artifact: socket metadata error")' and raw["reason"] == 'Failed("artifact: extra links")')
+    if case == "BUSY":
+        return all(raw[k] is True for k in ("unheld", "no_interface", "refused", "removed", "bound_unlisted", "bound_pruned", "bound_retained", "bound_unprobed", "backlog_full", "backlog_unlisted", "backlog_pruned", "backlog_retained", "backlog_unprobed", "race_retained", "race_pruned"))
+    if case == "ALL":
+        return all(raw[k] is True for k in ("inventory_incomplete", "cleanup_refused", "stale_removed", "blocked_retained", "all_traced", "first_reason"))
+    if case == "RESTORE":
+        return (all(raw[k] is True for k in ("before", "left_after_death", "group_absent", "absent", "idempotent", "target_untouched", "guards"))
+                and raw["fixture_count"] == 6 and raw["failures"] == [])
     if case == "A":
         return (raw["direct"] is True
                 and raw["observed_path"] == raw["pinned_path"]

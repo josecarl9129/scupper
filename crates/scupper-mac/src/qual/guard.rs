@@ -4,7 +4,7 @@ pub(super) const MAX_ARM_SECONDS: u64 = 30 * 60;
 pub(super) fn max_arm_seconds(group: &str) -> u64 {
     match group {
         "contracts" => 56 * 60,
-        "child" => 55 * 60,
+        "child" => 65 * 60,
         _ => MAX_ARM_SECONDS,
     }
 }
@@ -415,11 +415,11 @@ mod tests {
     #[test]
     fn child_arm_covers_run_capture_and_restore_ceilings() {
         let after = max_arm_seconds("child");
-        assert_eq!(after, 3300);
-        assert!(after > (35 + 4 + 10 + 1) * 60);
+        assert_eq!(after, 3900);
+        assert!(after > (40 + 4 + 10 + 1) * 60);
         let workflow = include_str!("../../../../.github/workflows/ci.yml");
-        assert!(workflow.contains("= child ]; then after=3300;"));
-        assert!(workflow.contains("matrix.group == 'child' && 35"));
+        assert!(workflow.contains("= child ]; then after=3900;"));
+        assert!(workflow.contains("matrix.group == 'child' && 40"));
     }
 
     #[test]

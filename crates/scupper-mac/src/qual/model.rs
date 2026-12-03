@@ -236,7 +236,7 @@ mod tests {
         assert_eq!(manifest.cell_budget_minutes - manifest.overhead_minutes, 18);
         assert_eq!(MAX_FINAL_RESTORE_SECONDS, 600);
         assert_eq!(max_final_restore_seconds("probe"), 240);
-        assert_eq!(manifest.cases.len(), 75);
+        assert_eq!(manifest.cases.len(), 89);
         let tools: Vec<_> = manifest
             .cases
             .iter()
@@ -423,8 +423,8 @@ mod tests {
             ),
             (
                 "child-mutants",
-                18,
-                90,
+                30,
+                110,
                 "Kill native child mutants and confirm restored baseline",
             ),
         ] {

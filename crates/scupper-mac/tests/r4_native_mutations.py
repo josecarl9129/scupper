@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / "crates/scupper-darwin/src/sys.rs"
 NATIVE = ROOT / "crates/scupper-mac/src/native/mod.rs"
 UAPI_NATIVE = ROOT / "crates/scupper-mac/src/native/uapi.rs"
+ARTIFACT_NATIVE = ROOT / "crates/scupper-mac/src/native/artifacts.rs"
 UAPI_CODEC = ROOT / "crates/scupper-mac/src/decode/uapi.rs"
 STAGE = Path("/private/var/db/scupper-qual")
 LOGS = ROOT / "qual-out/r4-native-mutations"
@@ -69,6 +70,44 @@ CHILD_MUTANTS = [
     ('uapi-ignore-roaming', UAPI_CODEC, '((peer.handshake != 0 || peer.rx != 0) || peer.endpoint == Some(material.endpoint))',
      '(peer.endpoint == Some(material.endpoint))', 'Q-UAPI-ROAMING'),
 
+    ('artifact-follow-symlink', ARTIFACT_NATIVE,
+     '        std::fs::symlink_metadata(path)',
+     '        std::fs::metadata(path)', 'Q-CHILD-L'),
+    ('artifact-ignore-interface', ARTIFACT_NATIVE,
+     '        !self.holds_artifact_name(name) && scupper_darwin::interface_index(name).is_ok()',
+     '        let _ = name; false', 'Q-CHILD-BUSY'),
+    ('artifact-first-blocked-returns', ARTIFACT_NATIVE,
+     ['                        self.trace_lazy(|| format!("managed_artifacts:{name}:{error:?}"));\n                        first.get_or_insert(error);',
+      '                self.trace_lazy(|| format!("cleanup_artifacts:{name}:{error:?}"));\n                first.get_or_insert(error);'],
+     ['                        self.trace_lazy(|| format!("managed_artifacts:{name}:{error:?}"));\n                        return Err(error);',
+      '                self.trace_lazy(|| format!("cleanup_artifacts:{name}:{error:?}"));\n                return Err(error);'], 'Q-CHILD-ALL'),
+    ('artifact-skip-type', ARTIFACT_NATIVE,
+     'return Err(SysError::Failed("artifact: symlink"));',
+     'return Ok(NameState::Stale(socket.dev(), socket.ino()));', 'Q-CHILD-L'),
+    ('artifact-skip-recheck', ARTIFACT_NATIVE,
+     'if current.dev() != dev || current.ino() != ino || !current.file_type().is_socket()',
+     'if false && (current.dev() != dev || current.ino() != ino || !current.file_type().is_socket())', 'Q-CHILD-M'),
+    ('artifact-remove-live', ARTIFACT_NATIVE,
+     '        state.removable()?;', '        let _ = state.removable();', 'Q-CHILD-J'),
+    ('artifact-other-entry', ARTIFACT_NATIVE,
+     '        for name in &names {',
+     '        if let Ok(entries) = std::fs::read_dir("/var/run/wireguard") { for entry in entries.flatten() { if let Some(name) = entry.file_name().to_str().and_then(|s| s.strip_suffix(".sock")) { if crate::utun_journal::valid_name(name) { names.insert(name.to_owned()); } } } }\n        for name in &names {', 'Q-CHILD-K'),
+    ('artifact-error-complete', ARTIFACT_NATIVE,
+     '                Enumeration::Incomplete(error)',
+     '                let _ = error; Enumeration::Complete(vec![])', 'Q-CHILD-ERROR'),
+    ('artifact-forget-release', ARTIFACT_NATIVE,
+     '        names.extend(self.records.history.iter().map(|c| c.utun.clone()));',
+     '        names.extend(self.records.history.iter().map(|c| c.utun.clone()));\n        if self.utun.is_none() { names.clear(); }', 'Q-CHILD-I'),
+    ('artifact-journal-after-spawn', NATIVE,
+     ['        self.record_artifact_name(utun.name())?;\n', '        Ok(result)\n    }\n\n    fn configure('],
+     ['', '        let name = self.utun.as_ref().ok_or(SysError::Unknown)?.handle.name().to_owned();\n        self.record_artifact_name(&name)?;\n        Ok(result)\n    }\n\n    fn configure('], 'Q-CHILD-P'),
+    ('artifact-corrupt-empty', ARTIFACT_NATIVE,
+     '            .map_err(|_| SysError::Failed("artifact names: journal unreadable"))?\n            .clone();',
+     '            .cloned().unwrap_or_default();', 'Q-CHILD-P-CORRUPT'),
+    ('artifact-probe-bytes', ARTIFACT_NATIVE,
+     '                // No UAPI request: connect, identify, then close at this scope.',
+     '                let _ = scupper_darwin::uapi_write_all(fd.as_fd(), b"get=1\\n\\n", Duration::from_secs(deadline.0));\n                // No UAPI request: connect, identify, then close at this scope.', 'Q-CHILD-J'),
+
 ]
 
 
@@ -94,13 +133,50 @@ def uapi_killed(name, raw):
     return False
 
 
-def command(args, *, check=True):
+def artifact_killed(name, raw):
+    if raw.get("error") or raw.get("measurement_error"):
+        return False
+    if name == "artifact-skip-type":
+        return raw.get("refused") == 2 and raw.get("retained") == 4 and "complete" in raw.get("reasons", []) and raw.get("target_untouched") is True
+    if name == "artifact-follow-symlink":
+        return (raw.get("socket_symlink_listed") is True and raw.get("retained") == 4
+                and raw.get("stale_target_untouched") is True)
+    if name == "artifact-ignore-interface":
+        return (raw.get("removed") is True and raw.get("bound_unlisted") is False
+                and raw.get("bound_pruned") is False and raw.get("bound_retained") is False)
+    if name == "artifact-first-blocked-returns":
+        return (raw.get("inventory_incomplete") is True and raw.get("cleanup_refused") is True
+                and raw.get("stale_removed") is False and raw.get("blocked_retained") is True)
+    if name == "artifact-skip-recheck":
+        return raw.get("different_inode") is True and raw.get("refused") is False and raw.get("replacement_untouched") is False
+    if name == "artifact-remove-live":
+        return raw.get("incomplete") is False and raw.get("cleanup_refused") is False and raw.get("retained") is False and raw.get("bytes") == 0
+    if name == "artifact-other-entry":
+        return raw.get("listed_only_ours") is False and raw.get("untouched") is False
+    if name == "artifact-error-complete":
+        return raw.get("incomplete") is False and raw.get("cleanup_refused") is True and raw.get("retained") is True and raw.get("nlink") == 2 and raw.get("read_incomplete") is False and raw.get("read_cleanup_refused") is True and raw.get("read_retained") is True
+    if name == "artifact-forget-release":
+        return raw.get("real_child") is True and raw.get("econnrefused") is True and raw.get("listed") is False and raw.get("path_absent") is False
+    if name == "artifact-journal-after-spawn":
+        return (raw.get("flow_interrupted") is True and raw.get("stale_socket") is True
+                and raw.get("journal_known") is False and raw.get("listed") is False
+                and raw.get("path_absent") is False)
+    if name == "artifact-corrupt-empty":
+        return (raw.get("incomplete") is False and raw.get("cleanup_refused") is False
+                and raw.get("complete_empty") is True and raw.get("retained") is True
+                and raw.get("reason") == "complete")
+    if name == "artifact-probe-bytes":
+        return raw.get("incomplete") is True and raw.get("cleanup_refused") is True and raw.get("retained") is True and raw.get("bytes", 0) > 0
+    return False
+
+
+def command(args, *, check=True, timeout=None):
     return subprocess.run(args, cwd=ROOT, env=ENV, check=check,
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, timeout=timeout)
 
 
-def privileged(args, *, check=True):
-    return command(SUDO + args, check=check)
+def privileged(args, *, check=True, timeout=None):
+    return command(SUDO + args, check=check, timeout=timeout)
 
 
 def parse_worker_record(name, failure, diagnostics):
@@ -152,7 +228,7 @@ def experiment(name, expected, *, child=False):
         privileged([executable, "arm", "--group", "child" if child else "tool", "--after", str(mutation_arm_seconds(child)), *args])
         mode = "child" if child else "tools"
         action = ["run", "--group", "child"] if child else ["r4-tools"]
-        result = privileged([executable, *action, *args], check=False)
+        result = privileged([executable, *action, *args], check=False, timeout=8 * 60)
         if child:
             for line in result.stdout.splitlines():
                 if line.startswith(("Q-CHILD-", "Q-UAPI-")):
@@ -174,6 +250,11 @@ def experiment(name, expected, *, child=False):
                 case = json.loads(observed.stdout)
                 assert result.returncode != 0 and case["verdict"] == "contract_violation", (name, record, case)
                 (LOGS / f"{name}-case.json").write_text(observed.stdout)
+                if name.startswith("artifact-"):
+                    observations = privileged(["/bin/cat", str(out / "child-rows.json")])
+                    row = next(row for row in json.loads(observations.stdout) if row["id"] == expected)
+                    assert row["status"] == "fail" and artifact_killed(name, row["raw"]), (name, row)
+                    (LOGS / f"{name}-observations.json").write_text(json.dumps(row) + "\n")
                 if name.startswith("uapi-"):
                     observations = privileged(["/bin/cat", str(out / "uapi-rows.json")])
                     rows = json.loads(observations.stdout)
@@ -215,12 +296,16 @@ if __name__ == "__main__":
     group = parser.parse_args().group
     LOGS = ROOT / f"qual-out/r4-native-{group}-mutations"
     LOGS.mkdir(parents=True, exist_ok=True)
-    originals = {path: path.read_bytes() for path in [SOURCE, NATIVE, UAPI_NATIVE, UAPI_CODEC]}
+    originals = {path: path.read_bytes() for path in [SOURCE, NATIVE, UAPI_NATIVE, UAPI_CODEC, ARTIFACT_NATIVE]}
+    campaign_started = time.monotonic()
     try:
         for name, path, before, after, expected in (CHILD_MUTANTS if group == "child" else MUTANTS):
             source = originals[path].decode()
-            assert source.count(before) == 1, (name, "mutation anchor not unique")
-            path.write_text(source.replace(before, after))
+            edits = zip(before, after) if isinstance(before, list) else [(before, after)]
+            for old, new in edits:
+                assert source.count(old) == 1, (name, "mutation anchor not unique")
+                source = source.replace(old, new)
+            path.write_text(source)
             try:
                 experiment(name, expected, child=name in {row[0] for row in CHILD_MUTANTS})
             finally:
@@ -230,4 +315,7 @@ if __name__ == "__main__":
             path.write_bytes(original)
     assert all(path.read_bytes() == original for path, original in originals.items())
     experiment(f"restored-{group}-baseline", None, child=group == "child")
+    elapsed = time.monotonic() - campaign_started
+    (LOGS / "campaign-timing.json").write_text(json.dumps({"group": group, "wall_seconds": elapsed}) + "\n")
+    print(f"TIMING {group} campaign: {elapsed:.3f} s", flush=True)
     print("RESTORED: exact native/sys.rs bytes; selected native baseline passed", flush=True)

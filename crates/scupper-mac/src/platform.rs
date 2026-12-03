@@ -62,6 +62,7 @@
 use crate::snapshot::{
     BootId, COPY_BYTES, Copy, CopyRead, HelperIncarnation, ImageHistory, StartTime,
 };
+pub mod artifacts;
 pub mod runtime;
 pub mod storage;
 pub mod types;

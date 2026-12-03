@@ -422,3 +422,42 @@ mod uapi_tests {
         assert_eq!(entry.uapi_directory_mode(1, 2), None);
     }
 }
+
+/// Direct fixture paths; never accept traversal, descendants or another directory.
+pub(super) fn wireguard_path(path: &std::path::Path) -> bool {
+    matches!(
+        path.parent().and_then(std::path::Path::to_str),
+        Some("/var/run/wireguard" | "/private/var/run/wireguard")
+    ) && path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|name| {
+            name.strip_prefix("utun")
+                .and_then(|s| s.strip_suffix(".sock"))
+                .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                || name.strip_prefix("scupper-qual-").is_some_and(|s| {
+                    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+        })
+}
+#[cfg(test)]
+mod wireguard_tests {
+    use super::*;
+    #[test]
+    fn only_direct_fixture_paths_are_owned() {
+        for path in [
+            "/var/run/wireguard/utun42.sock",
+            "/var/run/wireguard/scupper-qual-link",
+        ] {
+            assert!(wireguard_path(path.as_ref()));
+        }
+        for path in [
+            "/var/run/wireguard/../utun1.sock",
+            "/var/run/wireguard/scupper-qual-a/child",
+            "/tmp/utun1.sock",
+            "/var/run/wireguard/utun.sock",
+        ] {
+            assert!(!wireguard_path(path.as_ref()));
+        }
+    }
+}

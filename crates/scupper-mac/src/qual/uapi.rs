@@ -1,5 +1,7 @@
 //! Authenticated UAPI qualification in the existing child worker.
-use super::tool::{append, deadline, ensure, fixture, journal_child, pin};
+use super::tool::{
+    append, deadline, ensure, fixture, journal_child, journal_platform, journal_wireguard_path, pin,
+};
 use super::{CaseResult, Result, Verdict, executable_sha256, fs, json, save_case, write_json};
 use crate::{
     decode::uapi::UapiMaterial,
@@ -147,15 +149,16 @@ fn session(out: &Path, id: &str, binary: &str) -> Result<Session> {
     fs::DirBuilder::new().mode(0o700).create(&root)?;
     let binary = std::env::current_exe()?.with_file_name(binary);
     Ok(Session {
-        p: Some(
+        p: Some(journal_platform(
+            out,
             NativePlatform::new(Paths::qualification(root))?
                 .with_pins(vec![pin(&binary)?], binary)
                 .with_uapi_report(&out.join(format!("uapi-{id}-counts.json"))),
-        ),
+        )),
         sockets: std::sync::Arc::default(),
     })
 }
-fn counts(out: &Path, id: &str, predicate: impl Fn(&Value) -> bool) -> Result<Value> {
+pub(super) fn counts(out: &Path, id: &str, predicate: impl Fn(&Value) -> bool) -> Result<Value> {
     step("counts");
     let until = Instant::now() + Duration::from_secs(6);
     loop {
@@ -275,7 +278,7 @@ fn real(out: &Path, id: &str, secret: &Intent) -> Result<Value> {
         json!({"matched":matched,"differs":differs,"trace_clean":trace_clean,"generation":c.generation,"listen_port_present":listen_port_present}),
     )
 }
-struct Foreign {
+pub(super) struct Foreign {
     child: scupper_darwin::Spawned,
 }
 impl Drop for Foreign {
@@ -292,15 +295,19 @@ impl Drop for Foreign {
         }
     }
 }
-fn foreign(out: &Path, id: &str, path: &Path) -> Result<Foreign> {
+pub(super) fn foreign(out: &Path, id: &str, path: &Path) -> Result<Foreign> {
+    foreign_mode(out, id, path, "--foreign")
+}
+pub(super) fn foreign_mode(out: &Path, id: &str, path: &Path, mode: &str) -> Result<Foreign> {
     step("foreign");
+    journal_wireguard_path(out, path)?;
     let binary = std::env::current_exe()?.with_file_name("uapi-errno");
     let report = out.join(format!("uapi-{id}-counts.json"));
     let child = scupper_darwin::spawn(
         &binary,
         &[
             binary.to_str().ok_or("stub path")?,
-            "--foreign",
+            mode,
             path.to_str().ok_or("socket path")?,
             report.to_str().ok_or("report path")?,
         ],
@@ -377,6 +384,7 @@ fn stale(out: &Path, secret: &Intent) -> Result<Value> {
         .map_err(|_| "socket cleanup lock")?
         .push(temporary.clone());
     step("replace");
+    journal_wireguard_path(out, &temporary)?;
     let listener = UnixListener::bind(&temporary)?;
     drop(listener);
     fs::rename(&temporary, &path)?;
@@ -423,6 +431,7 @@ fn modes(out: &Path, secret: &Intent) -> Result<Value> {
     fs::set_permissions(directory, original)?;
     let extra = directory.join("utun4294967294.sock");
     // The journaled runtime directory covers this second socket link after death.
+    journal_wireguard_path(out, &extra)?;
     fs::hard_link(&path, &extra)?;
     let socket_rejected = s
         .p()

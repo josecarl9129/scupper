@@ -1,10 +1,11 @@
 //! One source for launchd setup and journal restoration.
 /// Complete child worker budget, including UAPI stalls and cleanup.
-pub(super) const CHILD_WORKER_SECONDS: u64 = 20 * 60;
+pub(super) const CHILD_WORKER_SECONDS: u64 = 25 * 60;
 
 pub(super) const MODES: &[&str] = &[
     "tools",
     "child",
+    "artifact-crash",
     "pf",
     "pf-x",
     "pf-x-stale",
@@ -38,7 +39,7 @@ pub(super) fn absent(evidence: &super::Evidence) -> bool {
 mod tests {
     #[test]
     fn every_journaled_job_is_restorable_including_contracts() {
-        assert_eq!(super::CHILD_WORKER_SECONDS, 1200);
+        assert_eq!(super::CHILD_WORKER_SECONDS, 1500);
         for mode in super::MODES.iter().copied().chain(["contracts"]) {
             let path = super::service(mode);
             assert!(

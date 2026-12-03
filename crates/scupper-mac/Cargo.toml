@@ -27,6 +27,7 @@ scupper-darwin = { version = "0.1.4", path = "../scupper-darwin" }
 workspace = true
 
 [dev-dependencies]
+rustix.workspace = true
 proptest.workspace = true
 # Unit tests exercise the fake boundary under the ordinary cargo test command.
 scupper-mac = { path = ".", features = ["testing"] }

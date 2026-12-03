@@ -9,6 +9,8 @@
 #[cfg(any(target_os = "macos", test))]
 mod base_check;
 #[cfg(any(target_os = "macos", test))]
+mod child_artifact_oracle;
+#[cfg(any(target_os = "macos", test))]
 mod child_check;
 #[cfg(any(target_os = "macos", test))]
 mod child_stage;

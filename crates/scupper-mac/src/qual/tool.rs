@@ -56,10 +56,43 @@ pub(super) fn pin(path: &Path) -> Result<TrustedExecutable> {
     })
 }
 pub(super) fn platform(out: &Path, child: &Path) -> Result<NativePlatform> {
-    Ok(
+    Ok(journal_platform(
+        out,
         NativePlatform::new(Paths::qualification(fixture(out).join("valid")))?
             .with_pins(vec![pin(child)?], child.into()),
-    )
+    ))
+}
+/// Register only direct entries in the protected runtime directory. This is
+/// fixture ownership, independent of the product's recorded-name inventory.
+pub(super) fn journal_wireguard_path(out: &Path, path: &Path) -> Result<()> {
+    ensure(
+        super::super::journal::wireguard_path(path),
+        "invalid wireguard fixture path",
+    )?;
+    ensure(
+        fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+        "wireguard fixture path already exists",
+    )?;
+    append(out, &json!({"kind":"r4-wireguard-path","path":path}))
+}
+pub(super) fn journal_platform(out: &Path, p: NativePlatform) -> NativePlatform {
+    let out = out.to_owned();
+    p.with_artifact_create_hook(move |name| {
+        let path = Path::new("/var/run/wireguard").join(format!("{name}.sock"));
+        // Reuse is allowed only for an already journaled fixture name.
+        let entries = fs::read_to_string(out.join("resources.jsonl"))
+            .ok()
+            .and_then(|text| super::super::journal::committed(&text).ok())
+            .ok_or(SysError::Failed("artifact fixture journal unreadable"))?;
+        if entries
+            .iter()
+            .any(|e| e.kind == "r4-wireguard-path" && Path::new(&e.path) == path)
+        {
+            return Ok(());
+        }
+        journal_wireguard_path(&out, &path)
+            .map_err(|_| SysError::Failed("artifact fixture journal failed"))
+    })
 }
 pub(super) fn append(out: &Path, value: &Value) -> Result<()> {
     let mut file = fs::OpenOptions::new()
@@ -823,6 +856,9 @@ fn worker_inner(out: &Path, mode: &str) -> Result<()> {
         "qualification job not parented to launchd/group leader",
     )?;
     journal_child(out, incarnation.pid)?;
+    if mode == "artifact-crash" {
+        return super::child::artifact_crash_worker(out);
+    }
     if mode == "child" {
         return super::child::worker(out);
     }
@@ -1368,6 +1404,77 @@ fn restore_jobs(
         }
     }
 }
+pub(super) fn restore_wireguard_paths(
+    entries: &[super::super::journal::Entry],
+    actions: &mut Vec<String>,
+    failures: &mut Vec<String>,
+) {
+    for entry in entries
+        .iter()
+        .rev()
+        .filter(|e| e.kind == "r4-wireguard-path")
+    {
+        let restored = (|| -> Result<()> {
+            let path = Path::new(&entry.path);
+            ensure(
+                super::super::journal::wireguard_path(path),
+                "invalid wireguard fixture restore path",
+            )?;
+            let metadata = match fs::symlink_metadata(path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(e.into()),
+            };
+            ensure(metadata.uid() == 0, "wireguard fixture owner changed")?;
+            let unit_name = path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .filter(|name| crate::utun_journal::valid_name(name));
+            if let Some(name) = unit_name {
+                ensure(
+                    metadata.file_type().is_socket(),
+                    "utun restore path is not a socket",
+                )?;
+                ensure(
+                    scupper_darwin::interface_index(name).is_err(),
+                    "utun restore interface present",
+                )?;
+                ensure(
+                    scupper_darwin::uapi_connect(path, Duration::from_secs(deadline(2).0))
+                        .is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused),
+                    "utun restore socket is not stale",
+                )?;
+                // Same root-only residual as native cleanup: interface, vnode, unlink.
+                ensure(
+                    scupper_darwin::interface_index(name).is_err(),
+                    "utun restore interface appeared",
+                )?;
+                let current = fs::symlink_metadata(path)?;
+                ensure(
+                    current.file_type().is_socket()
+                        && current.dev() == metadata.dev()
+                        && current.ino() == metadata.ino(),
+                    "utun restore path changed",
+                )?;
+                fs::remove_file(path)?;
+                actions.push("remove journaled stale utun socket".into());
+                return Ok(());
+            }
+            // lstat and unlink do not follow a symlink. Directories must be empty.
+            if metadata.is_dir() {
+                fs::remove_dir(path)?;
+            } else {
+                fs::remove_file(path)?;
+            }
+            actions.push("remove journaled wireguard fixture".into());
+            Ok(())
+        })();
+        if let Err(error) = restored {
+            failures.push(format!("wireguard fixture restore: {error}"));
+        }
+    }
+}
+
 pub(super) fn restore(
     out: &Path,
     entries: &[super::super::journal::Entry],
@@ -1401,6 +1508,7 @@ pub(super) fn restore(
             failures.push(format!("UAPI mode restore: {error}"));
         }
     }
+    restore_wireguard_paths(entries, actions, failures);
     for entry in entries.iter().filter(|e| {
         matches!(
             e.kind.as_str(),

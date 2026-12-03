@@ -1,0 +1,133 @@
+{
+  "I": {
+    "real_child": true,
+    "econnrefused": true,
+    "listed": true,
+    "cleaned": true,
+    "empty": true,
+    "path_absent": true
+  },
+  "J": {
+    "incomplete": true,
+    "cleanup_refused": true,
+    "retained": true,
+    "bytes": 0,
+    "closed": 4,
+    "contract_ok": true,
+    "reason": "Failed(\"foreign process listening at recorded name\")"
+  },
+  "K": {
+    "listed_only_ours": true,
+    "untouched": true,
+    "empty": true,
+    "unrelated_count": 4,
+    "contract_ok": true
+  },
+  "L": {
+    "refused": 4,
+    "retained": 4,
+    "target_untouched": true,
+    "stale_target_untouched": true,
+    "socket_symlink_listed": false,
+    "reasons": [
+      "Failed(\"artifact: symlink\")",
+      "Failed(\"artifact: regular file\")",
+      "Failed(\"artifact: directory\")",
+      "Failed(\"artifact: symlink\")"
+    ]
+  },
+  "M": {
+    "different_inode": true,
+    "refused": true,
+    "replacement_untouched": true,
+    "reason": "Err(Failed(\"artifact: path changed before unlink\"))"
+  },
+  "N": {
+    "ordered": true,
+    "empty": true,
+    "linger_ms": 2005,
+    "interface_lingers": true,
+    "stopped": true,
+    "swept": true,
+    "scope": "adapter cleanup in engine order"
+  },
+  "O": {
+    "reused": true,
+    "stale_refused": true,
+    "startup_removed": true,
+    "cleanup_removed": false,
+    "new_path_exists": true,
+    "authenticated_new": true,
+    "new_generation": 2
+  },
+  "P": {
+    "flow_interrupted": true,
+    "stale_socket": true,
+    "journal_known": true,
+    "listed": true,
+    "cleaned": true,
+    "empty": true,
+    "journal_dropped": true,
+    "path_absent": true
+  },
+  "P-CORRUPT": {
+    "incomplete": true,
+    "cleanup_refused": true,
+    "retained": true,
+    "complete_empty": false,
+    "reason": "Failed(\"artifact names: journal unreadable\")"
+  },
+  "OWNED-LIVE": {
+    "incomplete": true,
+    "cleanup_refused": true,
+    "retained": true,
+    "reason": "Failed(\"owned child still listening\")"
+  },
+  "ERROR": {
+    "incomplete": true,
+    "cleanup_refused": true,
+    "retained": true,
+    "nlink": 2,
+    "read_incomplete": true,
+    "read_cleanup_refused": true,
+    "read_retained": true,
+    "read_reason": "Failed(\"artifact: socket metadata error\")",
+    "reason": "Failed(\"artifact: extra links\")"
+  },
+  "BUSY": {
+    "unheld": true,
+    "no_interface": true,
+    "refused": true,
+    "removed": true,
+    "bound_unlisted": true,
+    "bound_pruned": true,
+    "bound_retained": true,
+    "bound_unprobed": true,
+    "backlog_full": true,
+    "backlog_unlisted": true,
+    "backlog_pruned": true,
+    "backlog_retained": true,
+    "backlog_unprobed": true,
+    "race_retained": true,
+    "race_pruned": true
+  },
+  "ALL": {
+    "inventory_incomplete": true,
+    "cleanup_refused": true,
+    "stale_removed": true,
+    "blocked_retained": true,
+    "all_traced": true,
+    "first_reason": true
+  },
+  "RESTORE": {
+    "guards": true,
+    "fixture_count": 6,
+    "before": true,
+    "left_after_death": true,
+    "group_absent": true,
+    "absent": true,
+    "idempotent": true,
+    "target_untouched": true,
+    "failures": []
+  }
+}

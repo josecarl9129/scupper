@@ -258,7 +258,7 @@ jobs:
         group: [smoke, base, tool, child, tool-mutants, child-mutants, store, pf, pf-x, pf-x-stale, probe, probe-hijack, contracts]
     runs-on: ${{ matrix.runner }}
     # Every group reserves the sum of its step ceilings (tested in test_artifacts.py).
-    timeout-minutes: ${{ matrix.group == 'contracts' && 103 || matrix.group == 'child-mutants' && 155 || matrix.group == 'child' && 110 || matrix.group == 'pf' && 80 || matrix.group == 'probe' && 77 || 75 }}
+    timeout-minutes: ${{ matrix.group == 'contracts' && 103 || matrix.group == 'child-mutants' && 179 || matrix.group == 'child' && 125 || matrix.group == 'pf' && 80 || matrix.group == 'probe' && 77 || 75 }}
     continue-on-error: ${{ matrix.group == 'probe-hijack' }}
     env:
       CARGO_BUILD_JOBS: 2
@@ -388,7 +388,7 @@ jobs:
         run: python3 crates/scupper-mac/tests/r4_native_mutations.py --group tool
       - name: Kill native child mutants and confirm restored baseline
         if: matrix.group == 'child-mutants'
-        timeout-minutes: 90
+        timeout-minutes: 110
         run: python3 crates/scupper-mac/tests/r4_native_mutations.py --group child
       - name: Preflight
         if: matrix.group != 'tool-mutants' && matrix.group != 'child-mutants'
@@ -399,7 +399,7 @@ jobs:
         timeout-minutes: 1
         run: |
           after=1080
-          if [ "${{ matrix.group }}" = child ]; then after=3300; fi
+          if [ "${{ matrix.group }}" = child ]; then after=3900; fi
           if [ "${{ matrix.group }}" = probe ]; then after=1320; fi
           if [ "${{ matrix.group }}" = pf ]; then after=1800; fi
           if [ "${{ matrix.group }}" = contracts ]; then after=3360; fi
@@ -407,7 +407,7 @@ jobs:
           /usr/bin/sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT /private/var/db/scupper-qual/scupper-mac-qual arm --group ${{ matrix.group }} --after "$after" --out /private/var/db/scupper-qual/evidence --disposable-runner
       - name: Run qualification cell
         if: matrix.group != 'tool-mutants' && matrix.group != 'child-mutants'
-        timeout-minutes: ${{ matrix.group == 'contracts' && 34 || matrix.group == 'probe' && 20 || matrix.group == 'child' && 35 || matrix.group == 'tool' && 10 || matrix.group == 'store' && 10 || matrix.group == 'pf' && 24 || (matrix.group == 'pf-x' || matrix.group == 'pf-x-stale') && 5 || 18 }}
+        timeout-minutes: ${{ matrix.group == 'contracts' && 34 || matrix.group == 'probe' && 20 || matrix.group == 'child' && 40 || matrix.group == 'tool' && 10 || matrix.group == 'store' && 10 || matrix.group == 'pf' && 24 || (matrix.group == 'pf-x' || matrix.group == 'pf-x-stale') && 5 || 18 }}
         run: /usr/bin/sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,ImageOS,ImageVersion,RUNNER_NAME,GITHUB_RUN_ID,GITHUB_SHA /private/var/db/scupper-qual/scupper-mac-qual run --group ${{ matrix.group }} --out /private/var/db/scupper-qual/evidence --disposable-runner
       # Contracts: 41 setup + 34 run + 22 restore + 1 export + 4 checks
       # = 102 minutes within the 103-minute job limit.
@@ -438,7 +438,7 @@ jobs:
           fi
           # Restore may have timed out before stopping campaign workers. Stop
           # every fixed qualification label too; never export beside a writer.
-          for mode in tools child pf pf-x pf-x-stale bootout kill9 group process real rosetta exit contracts; do
+          for mode in tools child artifact-crash pf pf-x pf-x-stale bootout kill9 group process real rosetta exit contracts; do
             service="system/net.scupper.qual.r4-$mode"
             /usr/bin/sudo /bin/launchctl bootout "$service" > "qual-out/worker-$mode-bootout.log" 2>&1 || true
             if /usr/bin/sudo /bin/launchctl print "$service" > "qual-out/worker-$mode-after-bootout.log" 2>&1; then

@@ -480,7 +480,7 @@ mod tests {
         assert_eq!(
             overrides,
             [
-                r#"if [ "${{ matrix.group }}" = child ]; then after=3300; fi"#,
+                r#"if [ "${{ matrix.group }}" = child ]; then after=3900; fi"#,
                 r#"if [ "${{ matrix.group }}" = probe ]; then after=1320; fi"#,
                 r#"if [ "${{ matrix.group }}" = pf ]; then after=1800; fi"#,
                 r#"if [ "${{ matrix.group }}" = contracts ]; then after=3360; fi"#

@@ -1572,6 +1572,8 @@ exit 1
                              socket_refusals=0 if identity else 1000 if case == "G" else 1,
                              identity_successes=1 if identity else 0,
                              socket_inode=case not in ["NO-LISTENER", "WRONG-PATH"], utun_sockets=0 if case == "EMPTY" else 2 if case == "G" else 1)
+        from test_child_artifacts import cleanup_raws
+        raw.update(cleanup_raws())
         rows = [dict(id=case, status="pass", raw=raw[case.removeprefix("Q-CHILD-")]) for case in REQUIRED]
         results = {case: dict(verdict="assumption_holds", iterations=1000 if case == "Q-CHILD-G" else 1) for case in REQUIRED}
         validate_child(rows, results)
@@ -1609,16 +1611,17 @@ exit 1
         from uapi_artifacts import REQUIRED as UAPI_REQUIRED
         cases = [case for case in manifest["cases"] if case["group"] == "child" and case["id"].startswith("Q-CHILD-")]
         self.assertEqual({case["id"] for case in cases}, set(REQUIRED))
-        self.assertEqual(sum(case["budget_minutes"] for case in cases), 13)
+        self.assertEqual(sum(case["budget_minutes"] for case in cases), 27)
         path = REPO / "crates/scupper-mac/tests/r4_native_mutations.py"
         tree = ast.parse(path.read_text())
-        namespace = {"NATIVE": REPO / "crates/scupper-mac/src/native/mod.rs", "SOURCE": REPO / "crates/scupper-darwin/src/sys.rs", "UAPI_NATIVE": REPO / "crates/scupper-mac/src/native/uapi.rs", "UAPI_CODEC": REPO / "crates/scupper-mac/src/decode/uapi.rs"}
+        namespace = {"NATIVE": REPO / "crates/scupper-mac/src/native/mod.rs", "SOURCE": REPO / "crates/scupper-darwin/src/sys.rs", "UAPI_NATIVE": REPO / "crates/scupper-mac/src/native/uapi.rs", "UAPI_CODEC": REPO / "crates/scupper-mac/src/decode/uapi.rs", "ARTIFACT_NATIVE": REPO / "crates/scupper-mac/src/native/artifacts.rs"}
         node = next(node for node in tree.body if isinstance(node, ast.Assign)
                     and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "CHILD_MUTANTS")
         mutants = eval(compile(ast.Expression(node.value), str(path), "eval"), namespace)
-        self.assertEqual(len(mutants), 17)
+        self.assertEqual(len(mutants), 29)
         for name, source, before, after, case in mutants:
-            self.assertEqual(source.read_text().count(before), 1, name)
+            for anchor in before if isinstance(before, list) else [before]:
+                self.assertEqual(source.read_text().count(anchor), 1, name)
             self.assertNotEqual(before, after)
             self.assertIn(case, (*REQUIRED, *UAPI_REQUIRED))
         native = namespace["NATIVE"].read_text()
@@ -1705,10 +1708,10 @@ exit 1
         source = path.read_text()
         tree = ast.parse(source)
         namespace = {"SOURCE": REPO / "crates/scupper-darwin/src/sys.rs",
-                     "NATIVE": REPO / "crates/scupper-mac/src/native/mod.rs", "UAPI_NATIVE": REPO / "crates/scupper-mac/src/native/uapi.rs", "UAPI_CODEC": REPO / "crates/scupper-mac/src/decode/uapi.rs"}
+                     "NATIVE": REPO / "crates/scupper-mac/src/native/mod.rs", "UAPI_NATIVE": REPO / "crates/scupper-mac/src/native/uapi.rs", "UAPI_CODEC": REPO / "crates/scupper-mac/src/decode/uapi.rs", "ARTIFACT_NATIVE": REPO / "crates/scupper-mac/src/native/artifacts.rs"}
         manifest = json.loads((REPO / "crates/scupper-mac/qualification/manifest.json").read_text())
         for name, case, group, budget in [("MUTANTS", "Q-TOOL-NATIVE-MUTANTS", "tool", 18),
-                                           ("CHILD_MUTANTS", "Q-CHILD-NATIVE-MUTANTS", "child", 90)]:
+                                           ("CHILD_MUTANTS", "Q-CHILD-NATIVE-MUTANTS", "child", 110)]:
             node = next(n for n in tree.body if isinstance(n, ast.Assign)
                         and isinstance(n.targets[0], ast.Name) and n.targets[0].id == name)
             experiments = eval(compile(ast.Expression(node.value), str(path), "eval"), namespace)

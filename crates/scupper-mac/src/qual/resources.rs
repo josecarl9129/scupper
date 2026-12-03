@@ -728,6 +728,11 @@ pub(super) fn complete_from_snapshot(
             | "r7-child-dir-intent"
             | "r7-child-dir-created" => super::super::child_stage::absent(Path::new(&entry.path))?,
             "uapi-directory-mode" => uapi_mode_restored(&entry),
+            "r4-wireguard-path" => {
+                super::super::journal::wireguard_path(Path::new(&entry.path))
+                    && fs::symlink_metadata(&entry.path)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            }
             "r4-wireguard-created" => fs::symlink_metadata(&entry.path)
                 .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
             "r4-wireguard-sockets" => {

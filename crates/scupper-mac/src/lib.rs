@@ -14,3 +14,7 @@ pub mod qual;
 pub mod snapshot;
 
 pub use engine::{Completion, Engine, Mode, Outcome, QueueEvent, Request, RequestKind, Status};
+
+#[cfg(any(target_os = "macos", test))]
+#[path = "native/journal.rs"]
+mod utun_journal;

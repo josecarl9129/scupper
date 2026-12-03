@@ -176,7 +176,7 @@ class UapiArtifacts(unittest.TestCase):
         path = REPO / "crates/scupper-mac/tests/r4_native_mutations.py"
         namespace = {key: REPO / value for key, value in dict(
             SOURCE="crates/scupper-darwin/src/sys.rs", NATIVE="crates/scupper-mac/src/native/mod.rs",
-            UAPI_NATIVE="crates/scupper-mac/src/native/uapi.rs", UAPI_CODEC="crates/scupper-mac/src/decode/uapi.rs").items()}
+            ARTIFACT_NATIVE="crates/scupper-mac/src/native/artifacts.rs", UAPI_NATIVE="crates/scupper-mac/src/native/uapi.rs", UAPI_CODEC="crates/scupper-mac/src/decode/uapi.rs").items()}
         node = next(n for n in ast.parse(path.read_text()).body if isinstance(n, ast.Assign)
                     and n.targets[0].id == "CHILD_MUTANTS")
         mutants = eval(compile(ast.Expression(node.value), str(path), "eval"), namespace)

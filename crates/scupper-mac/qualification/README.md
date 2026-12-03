@@ -268,12 +268,9 @@ rows to stdout. Q-PROBE-UTUN-DIRECT also prints each required and measurement
 row to stdout, with only safe scalar observations; full probe rows remain in
 its evidence JSON. Key assignments are redacted before logging.
 
-The child cell reserves 41 minutes setup, 35 run, 10 restore, 1 export and 4
-artifact/check minutes within its 110-minute timeout. Its 38 case minutes plus
-case slack and bounded final recovery fit the manifest. Independent recovery
-is armed for 3,300 seconds; the child worker has a 1,200-second controller bound.
-The child-mutants cell allows 90 minutes for 17 mutations and the restored
-baseline within a 155-minute job. Both groups remain in the existing matrix.
+The child cell reserves 41 minutes setup, 40 run, 10 restore, 1 export and 4
+artifact/check minutes within its 125-minute timeout. Independent recovery is
+armed for 3,900 seconds; the child worker has a 1,500-second controller bound.
 Native kernel measurements require macOS 15 and 26 results; cross-compilation
 alone does not establish them.
 The helper-death/both-dead reservation residual is measured by
@@ -1152,4 +1149,113 @@ The nine additional native mutations run in `child-mutants`:
 The campaign requires a contract-violation result from each named case and then
 runs the byte-for-byte restored baseline. A missing observation or environment
 failure cannot kill a mutation. Mutation recovery uses the child group arm ceiling
-(3,300 seconds), covering the 1,200-second worker plus capture and restoration.
+(3,900 seconds), covering the 1,500-second worker plus capture and restoration.
+
+
+Q-CHILD part 2 adds I–P, P-CORRUPT, OWNED-LIVE, ERROR and RESTORE in the
+existing child cell. Inventory reads only journal names plus in-memory spawn
+history. The adapter owns `Paths.root/utun-names`, a root-owned 0600 file whose
+first line is `scupper-utun-names 1`, followed by one `utun<digits>` per line.
+Duplicate names, invalid lines, unknown versions and unsafe or unreadable files
+withhold inventory with `artifact names: journal unreadable`; cleanup refuses.
+ENOENT is empty because earlier helper versions created no native child sockets;
+a deleted journal can leave only stale sockets, which refuse connections and
+which wireguard-go removes on the next start at that name. The module documents
+this boundary. No snapshot origin proof or Platform signature change remains.
+
+Spawn makes the name durable before posix_spawn using a 0600 temporary file,
+file fsync, rename and directory fsync. Failure closes the unshared utun and
+creates no child. A name is removed only after a fresh absent classification
+while no held utun has that name. A failed rewrite retains the in-memory name
+for another check. Spawn history also remains available after release.
+
+I checks real SIGKILL, ECONNREFUSED, inventory after release, cleanup and a fresh
+empty read. J installs a foreign listener by atomic rename after termination and
+requires refusal, inode retention and zero received bytes. K keeps four unrelated
+entries unchanged. L checks a symlink, file and directory at the recorded name.
+M changes the stale socket inode through a hook immediately before unlink and
+requires the specific vnode-change error and preservation of its replacement.
+OWNED-LIVE requires the owned-child sequencing error. ERROR checks both extra
+links and an injected own-path metadata read failure. O requires real utun name
+reuse, UAPI refusal of the stale socket, replacement by wireguard-go startup and
+an authenticated read from the new child.
+
+P interrupts the helper-side spawn flow after a real wireguard-go is ready,
+SIGKILLs and reaps it, then drops and re-creates the adapter on the same root.
+The journal supplies its stale socket name; inventory lists it, cleanup removes
+it, a fresh inventory is Complete(empty), and the journal drops the name.
+P-CORRUPT corrupts the journal before reconstruction: inventory must be Incomplete
+with the journal reason, cleanup must refuse, and the stale vnode must survive.
+`artifact-journal-after-spawn` moves the write past the interruption and P detects
+the missing name after restart. `artifact-corrupt-empty` suppresses journal read
+errors and P-CORRUPT detects the false complete empty inventory. The existing
+`artifact-forget-release` still requires I to expose an omitted stale socket.
+
+N is **adapter cleanup in engine order**: StopChild-equivalent termination and
+the shared two-enumeration process sweep, cleanup_artifacts, remove_anchor,
+release_utun, then a fresh Complete(empty) inventory. Its trace must show this
+order. Interface linger is recorded for up to two seconds; disappearance is not
+an oracle. This case uses implemented native methods only. Full native Leave
+waits for native routes and DNS in a later round.
+
+The mutation cell has 29 edits plus the restored baseline, a 110-minute campaign
+step and a 179-minute job ceiling. Per-experiment timing JSON includes build,
+preflight, arm, assertions and restore; `campaign-timing.json` measures the whole
+campaign. The child controller writes `child-timing.json`, and the worker records
+`wall_seconds` in its worker record. Actual
+macOS durations require macOS execution; Linux cross-checks do not measure them.
+
+Every direct fixture path is registered by `r4-wireguard-path` before creation,
+including the expected child socket, temporary listeners, hard links and foreign
+stub paths. RESTORE starts a separate worker with six fixtures, kills its job,
+requires the group to disappear while the fixtures remain, then runs the same
+path cleanup twice. A symlink target outside the runtime directory must survive.
+Restore removes only direct journaled fixtures and empty fixture directories.
+The runner's independently armed restore also consumes these intents after an
+unexpected child-worker exit.
+
+### Recorded socket names and operator recovery
+
+Cleanup first checks whether the helper holds the utun. Held names belong to
+scupper, and cleanup runs after StopChild. An unheld name with an existing
+interface belongs to its current owner: inventory does not inspect or list the
+path, cleanup does not probe or remove it, and the journal name is pruned. With
+no interface, a refused socket is accepted as stale, including a foreign socket
+bound before listen. Before unlink, interface presence and dev/ino are checked
+again. Every recorded name is classified; each blocked name and its reason is
+traced, and stale sockets are cleaned even when another name blocks completion.
+
+An `owned child still listening` reason requires completing child stop/reap.
+For `foreign process listening at recorded name` without an interface, identify
+the listener with `sudo lsof -U /var/run/wireguard/utunN.sock`, stop that process,
+and retry. Never unlink its socket to stop it. Symlink, regular file, directory,
+wrong owner, extra links, unsafe directory metadata, changed vnode and probe or
+identity/metadata errors require inspecting the named path and directory,
+correcting the reported condition, then retrying. Retry timeouts with a fresh
+deadline; inspect persistent failures. `artifact names: journal write failed`
+requires fixing disk space, permissions or I/O before retrying.
+
+For `artifact names: journal unreadable`, inspect `Paths.root/utun-names`, its
+owner and mode. After inspection, delete a corrupt journal and retry. ENOENT is
+the empty set: deleting the journal loses discovery of stale sockets at released
+names; wireguard-go removes its stale path when next started on that name.
+The helper still tracks names from its current spawn history.
+
+A root writer can replace a socket in the small window between the last
+interface/vnode checks and unlink. macOS has no unlinkat by fd/vnode. The bounded
+consequence is loss of that socket and its wireguard-go exiting; holding the utun
+through Leave cleanup prevents another process allocating that interface name.
+
+Q-CHILD-BUSY measures a bound, non-listening foreign socket without an interface
+as stale and removable. With a real foreign utun, both a bound-only socket and
+a full accept queue remain unlisted, unprobed, unremoved and pruned from the
+journal. It also creates an interface between classification and unlink.
+Q-CHILD-ALL places two blocked names before a stale name; both blocked classes
+must be traced and the stale path removed. Q-CHILD-L includes a symlink to a
+stale socket. RESTORE checks interface-present, live and wrong-type refusals
+before removing a stale socket without an interface.
+
+The child mutation controller has an eight-minute run timeout per experiment;
+its finally block still restores fixtures on timeout. Inspect
+`campaign-timing.json` and individual timing JSON on the first macOS CI pass to
+confirm that 30 experiments fit the 110-minute step and 179-minute job.

@@ -1,8 +1,8 @@
 //! Direct fd-3 handoff and helper-owned reservation qualification.
 use super::super::child_check::{self, Step};
 use super::tool::{
-    append, check_socket_layout, deadline, ensure, fixture, journal_child, pin, platform,
-    prepare_wireguard_directory,
+    append, check_socket_layout, deadline, ensure, fixture, journal_child, journal_platform,
+    journal_wireguard_path, pin, platform, prepare_wireguard_directory,
 };
 use super::{
     CaseResult, Result, Verdict, executable_sha256, fs, json, require_ack, save_case, write_json,
@@ -21,6 +21,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "child_artifacts.rs"]
+mod artifacts;
+
 const IDS: &[&str] = &[
     "A",
     "B",
@@ -30,6 +33,17 @@ const IDS: &[&str] = &[
     "F",
     "G",
     "H",
+    "I",
+    "J",
+    "K",
+    "L",
+    "M",
+    "N",
+    "O",
+    "P",
+    "P-CORRUPT",
+    "OWNED-LIVE",
+    "ERROR",
     "NO-LISTENER",
     "STALE",
     "WRONG-PATH",
@@ -123,6 +137,7 @@ impl Rows {
     }
 }
 pub(super) fn run(out: &Path) -> Result<()> {
+    let started = Instant::now();
     require_ack(out)?;
     check_socket_layout(out)?;
     prepare_wireguard_directory(out)?;
@@ -139,9 +154,16 @@ pub(super) fn run(out: &Path) -> Result<()> {
     }
     let stop = super::invoke("/bin/launchctl", &["bootout", &service]);
     ensure(stop.complete(), "child worker bootout failed")?;
-    ensure(passed, &failure)
+    let restored = artifacts::restore_case(out)?;
+    write_json(
+        out,
+        "child-timing.json",
+        &json!({"wall_seconds":started.elapsed().as_secs_f64()}),
+    )?;
+    ensure(passed && restored, &failure)
 }
 pub(super) fn worker(out: &Path) -> Result<()> {
+    let started = Instant::now();
     let mut rows = Rows {
         values: vec![],
         results: vec![],
@@ -165,6 +187,7 @@ pub(super) fn worker(out: &Path) -> Result<()> {
             )?;
         }
     }
+    let artifacts_failed = artifacts::worker(out, &mut rows)?;
     let main_error = main.as_ref().err().map(|e| super::redact(&e.to_string()));
     for id in IDS {
         if !rows
@@ -190,11 +213,14 @@ pub(super) fn worker(out: &Path) -> Result<()> {
         save_case(out, result)?;
     }
     let uapi_failed = super::uapi::worker(out)?;
-    let failed = uapi_failed || main.is_err() || rows.values.iter().any(|r| r["status"] != "pass");
+    let failed = artifacts_failed
+        || uapi_failed
+        || main.is_err()
+        || rows.values.iter().any(|r| r["status"] != "pass");
     write_json(
         out,
         "tool-worker-child.json",
-        &json!({"finished":true,"failed":failed,"main_error":main_error}),
+        &json!({"finished":true,"failed":failed,"main_error":main_error,"wall_seconds":started.elapsed().as_secs_f64()}),
     )
 }
 fn child(p: &NativePlatform) -> Result<Child> {
@@ -228,8 +254,11 @@ fn terminate(p: &mut NativePlatform, c: &Child) -> Result<()> {
 fn real(out: &Path, rows: &mut Rows) -> Result<()> {
     let wg = std::env::current_exe()?.with_file_name("wireguard-go");
     let mut session = Session {
-        p: NativePlatform::new(Paths::qualification(fixture(out).join("valid")))?
-            .with_pins(vec![pin(&wg)?, pin(Path::new("/sbin/pfctl"))?], wg.clone()),
+        p: journal_platform(
+            out,
+            NativePlatform::new(Paths::qualification(fixture(out).join("valid")))?
+                .with_pins(vec![pin(&wg)?, pin(Path::new("/sbin/pfctl"))?], wg.clone()),
+        ),
     };
     let p = &mut session.p;
     let pinned_image = p.image_uuid(&wg, deadline(2))?;
@@ -428,6 +457,9 @@ fn negative(out: &Path, rows: &mut Rows, id: &str, binary: &str) -> Result<()> {
         p: platform(out, &path)?,
     };
     let p = &mut session.p;
+    if id == "WRONG-PATH" {
+        journal_wireguard_path(out, Path::new("/var/run/wireguard/utun999999.sock"))?;
+    }
     journal_child(out, std::process::id())?;
     let outcome = p.spawn(TunnelGeneration::new(3)?, attributes(), deadline(2));
     let spawn_error = outcome.as_ref().err().map(|e| format!("{e:?}"));
@@ -616,4 +648,8 @@ fn pfctl_census(out: &Path, p: &mut NativePlatform) -> Result<(u32, Vec<i32>, bo
         ),
     )?;
     Ok(observed)
+}
+
+pub(super) fn artifact_crash_worker(out: &Path) -> Result<()> {
+    artifacts::crash_worker(out)
 }

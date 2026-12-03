@@ -349,8 +349,8 @@
     {
       "id": "Q-CHILD-NATIVE-MUTANTS",
       "group": "child-mutants",
-      "minimum_iterations": 18,
-      "budget_minutes": 90,
+      "minimum_iterations": 30,
+      "budget_minutes": 110,
       "supported_assumptions": []
     },
     {
@@ -534,6 +534,104 @@
       "minimum_iterations": 1,
       "budget_minutes": 1,
       "supported_assumptions": []
+    },
+    {
+      "id": "Q-CHILD-I",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-CHILD-J",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-CHILD-K",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-CHILD-L",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-CHILD-M",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-CHILD-N",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-CHILD-O",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-CHILD-P",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-CHILD-P-CORRUPT",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-CHILD-OWNED-LIVE",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-CHILD-ERROR",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-CHILD-RESTORE",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-CHILD-BUSY",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
+    },
+    {
+      "id": "Q-CHILD-ALL",
+      "group": "child",
+      "minimum_iterations": 1,
+      "budget_minutes": 1,
+      "supported_assumptions": []
     }
   ],
   "group_budgets": {
@@ -554,11 +652,11 @@
       "overhead_minutes": 57
     },
     "child": {
-      "cell_budget_minutes": 110,
+      "cell_budget_minutes": 125,
       "overhead_minutes": 57
     },
     "child-mutants": {
-      "cell_budget_minutes": 155,
+      "cell_budget_minutes": 179,
       "overhead_minutes": 52
     }
   }
