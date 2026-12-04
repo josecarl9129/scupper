@@ -139,8 +139,13 @@ def artifact_killed(name, raw):
     if name == "artifact-skip-type":
         return raw.get("refused") == 2 and raw.get("retained") == 4 and "complete" in raw.get("reasons", []) and raw.get("target_untouched") is True
     if name == "artifact-follow-symlink":
-        return (raw.get("socket_symlink_listed") is True and raw.get("retained") == 4
-                and raw.get("stale_target_untouched") is True)
+        # Following the link shows as a symlink classified by its target's type
+        # (or the stale target listed as ours); nothing may be removed either way.
+        symlink = 'Failed("artifact: symlink")'
+        reasons = raw.get("reasons", [])
+        misread = len(reasons) == 4 and (reasons[0] != symlink or reasons[3] != symlink)
+        return ((misread or raw.get("socket_symlink_listed") is True) and raw.get("retained") == 4
+                and raw.get("stale_target_untouched") is True and raw.get("target_untouched") is True)
     if name == "artifact-ignore-interface":
         return (raw.get("removed") is True and raw.get("bound_unlisted") is False
                 and raw.get("bound_pruned") is False and raw.get("bound_retained") is False)

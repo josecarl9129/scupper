@@ -388,10 +388,14 @@ fn reuse(out: &Path) -> Result<Value> {
             .unwrap_or_else(|_| std::process::abort()),
         )
     });
-    let held_refused = s
+    // The held configure must fail; which check refuses first (no live child, or the
+    // refused connect) is recorded, not required. The stale socket itself is proven
+    // refusing by the direct connect below.
+    let held_result = s
         .p()
-        .configure(ConfigKey::Uapi, &Setting::Uapi(1), deadline(2))
-        == Err(SysError::Failed("uapi: connection refused"));
+        .configure(ConfigKey::Uapi, &Setting::Uapi(1), deadline(2));
+    let held_refused = held_result.is_err();
+    let held_reason = format!("{held_result:?}");
     s.p().release_utun(deadline(2))?;
     let trace_start = s.p().call_trace().len();
     // Direct transport observation after release; configure can fail before connect.
@@ -418,7 +422,7 @@ fn reuse(out: &Path) -> Result<Value> {
             .is_some_and(|m| m.dev() != prior.dev() || m.ino() != prior.ino());
     let authenticated_new = s.p().read_config(ConfigKey::Uapi, deadline(2)).is_ok();
     Ok(
-        json!({"reused":reused,"stale_refused":stale_refused,"startup_removed":startup_removed,"cleanup_removed":cleanup_removed,"new_path_exists":new_path_exists,"authenticated_new":authenticated_new,"new_generation":next.generation}),
+        json!({"reused":reused,"stale_refused":stale_refused,"held_reason":held_reason,"startup_removed":startup_removed,"cleanup_removed":cleanup_removed,"new_path_exists":new_path_exists,"authenticated_new":authenticated_new,"new_generation":next.generation}),
     )
 }
 fn restart(out: &Path) -> Result<Value> {
@@ -573,6 +577,8 @@ fn busy(out: &Path) -> Result<Value> {
             let counts: Value =
                 serde_json::from_slice(&fs::read(out.join(format!("uapi-{id}-counts.json")))?)?;
             raw["backlog_full"] = json!(counts["queue_full"] == 1);
+            raw["backlog_queued"] = counts["connections"].clone();
+            raw["backlog_errno"] = counts["backlog_errno"].clone();
         }
         drop(stub);
         if path.exists() {

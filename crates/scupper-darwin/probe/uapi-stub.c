@@ -22,14 +22,15 @@ static void erase(void *p, size_t n) {
 }
 static volatile sig_atomic_t reexec;
 static unsigned connections, received, closed_count, executions, queue_full;
+static int backlog_errno;
 static const char *report_path;
 static void wake_exec(int sig) { (void)sig; reexec = 1; }
 static void report(void) {
     if (!report_path) return;
     FILE *out = fopen(report_path, "w");
     if (!out) _exit(70);
-    fprintf(out, "{\"connections\":%u,\"bytes\":%u,\"closed\":%u,\"executions\":%u,\"queue_full\":%u}\n",
-            connections, received, closed_count, executions, queue_full);
+    fprintf(out, "{\"connections\":%u,\"bytes\":%u,\"closed\":%u,\"executions\":%u,\"queue_full\":%u,\"backlog_errno\":%d}\n",
+            connections, received, closed_count, executions, queue_full, backlog_errno);
     if (fflush(out) || fsync(fileno(out))) _exit(71);
     fclose(out);
 }
@@ -82,18 +83,20 @@ int main(int argc, char **argv) {
             report();
             for (;;) pause();
         }
-        if (listen(listener, strcmp(mode, "backlog") == 0 ? 0 : 8)) return 3;
+        if (listen(listener, strcmp(mode, "backlog") == 0 ? 1 : 8)) return 3;
         if (strcmp(mode, "backlog") == 0) {
-            /* Keep queued connections open and never accept. XNU refuses once full. */
-            for (unsigned i = 0; i < 32; i++) {
+            /* Keep queued connections open and never accept. XNU refuses once full.
+               A failure is still reported, so the case names it instead of timing out. */
+            for (unsigned i = 0; i < 160; i++) {
                 int queued = socket(AF_UNIX, SOCK_STREAM, 0);
-                if (queued < 0 || fcntl(queued, F_SETFL, O_NONBLOCK)) return 5;
+                if (queued < 0 || fcntl(queued, F_SETFL, O_NONBLOCK)) { backlog_errno = errno; break; }
                 if (connect(queued, (struct sockaddr *)&address, sizeof(address)) < 0) {
-                    if (errno != ECONNREFUSED) return 6;
-                    close(queued); queue_full = 1; break;
+                    if (errno == ECONNREFUSED || errno == EAGAIN) queue_full = 1;
+                    else backlog_errno = errno;
+                    close(queued); break;
                 }
+                connections++;
             }
-            if (!queue_full) return 7;
             report();
             for (;;) pause();
         }
